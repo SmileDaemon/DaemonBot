@@ -44,7 +44,13 @@ Opting out of usage statistics in a Server (Section 2.2) also deletes the member
 
 When you sign in to the Panel, Discord shares your user ID, username, avatar and Server list, which we use only to determine which Servers you can manage. We also keep a secure sign-in record and a record of changes you make through the Panel. If you accept the Terms and this policy for a Server, we record that you did and when.
 
-### 2.5 What we do not collect
+### 2.5 Before a Server accepts the Terms
+
+The Bot starts working in a Server as soon as it is added, before an administrator accepts the Terms and this policy. From then on it keeps the usage statistics in Section 2.2 and the levels in Section 2.3, records the server events, edited and deleted messages and invites in Section 2.1, and applies the word filter.
+
+Until the Terms are accepted, the Bot's commands and the Panel's settings for that Server are locked, so nothing else can be set up or turned on, and the Panel shows administrators only the Terms and this policy. Once the Terms are accepted, administrators can see what was collected from the time the Bot joined. If the Terms are declined, the Bot leaves the Server. Information already collected is not deleted, but can be deleted on request (Section 7).
+
+### 2.6 What we do not collect
 
 We do not collect your email address, password, payment details, IP address (beyond what our hosting providers log automatically, see Section 5), direct messages, or messages in channels the Bot cannot see.
 

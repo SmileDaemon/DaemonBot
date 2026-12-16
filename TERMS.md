@@ -14,7 +14,7 @@ You must meet the minimum age required by Discord and by the law where you live.
 
 ## 3. Server administrators
 
-Before the Bot can be set up in a new Server, an administrator must accept these Terms and the Privacy Policy in the Panel. If they decline, the Bot leaves the Server.
+Before the Bot can be set up in a new Server, an administrator must accept these Terms and the Privacy Policy in the Panel. Until then, the Bot's commands, apart from /help, and the Panel's settings for that Server are locked. The lock does not pause the Bot's automatic features: it keeps the records and statistics described in the Privacy Policy from the time it joins (see Section 2.5 there). If an administrator declines, the Bot leaves the Server, and information already collected is kept until deleted on request.
 
 If you add the Bot to a Server or manage its settings, you:
 
