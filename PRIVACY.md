@@ -40,15 +40,21 @@ Unless a Server's administrators turn them off, members earn experience points (
 
 Opting out of usage statistics in a Server (Section 2.2) also deletes the member's XP there and stops them earning XP in that Server.
 
+**Levels from other bots:** a Server's administrators can import members' levels from another bot's leaderboard export in the Panel. The file passes through the Panel's server, which deletes it as soon as the Bot has read it, and the Bot holds it only while the import is previewed (up to 30 minutes). Members who have opted out are skipped. To allow the latest import to be undone, the Service keeps each member's XP from before and after it.
+
+If a Server turns it on, members can also bring their level over from MEE6, Tatsu or Amari once, with /claim-level. To look it up, the Service sends that bot's service the Server's ID and, for Tatsu and Amari, the member's user ID, and keeps only that member's result: which bot it came from, when, and the XP and level found.
+
+Each import, undo and claim is recorded in the Server's log.
+
 ### 2.4 Panel users
 
-When you sign in to the Panel, Discord shares your user ID, username, avatar and Server list, which we use only to determine which Servers you can manage. We also keep a secure sign-in record and a record of changes you make through the Panel. If you accept the Terms and this policy for a Server, we record that you did and when.
+When you sign in to the Panel, Discord shares your user ID, username, avatar and Server list, which we use only to determine which Servers you can manage. To keep this current, the Service also keeps the user IDs of each Server's owner and of members who can manage it, which are not shown in the Panel, and checks your permissions in Discord before applying a change. We also keep a secure sign-in record and a record of changes you make through the Panel. If you accept the Terms and this policy for a Server, we record that you did and when.
 
 ### 2.5 Before a Server accepts the Terms
 
 The Bot starts working in a Server as soon as it is added, before an administrator accepts the Terms and this policy. From then on it keeps the usage statistics in Section 2.2 and the levels in Section 2.3, records the server events, edited and deleted messages and invites in Section 2.1, and applies the word filter.
 
-Until the Terms are accepted, the Bot's commands and the Panel's settings for that Server are locked, so nothing else can be set up or turned on, and the Panel shows administrators only the Terms and this policy. Once the Terms are accepted, administrators can see what was collected from the time the Bot joined. If the Terms are declined, the Bot leaves the Server. Information already collected is not deleted, but can be deleted on request (Section 7).
+Until the Terms are accepted, the Bot's commands and the Panel's settings for that Server are locked (for Servers that added the Bot before November 3, 2026, once 14 days have passed since they were asked to accept), so nothing else can be set up or turned on, and the Panel shows administrators only the Terms and this policy. Once the Terms are accepted, administrators can see what was collected from the time the Bot joined. If the Terms are declined, the Bot leaves the Server. Information already collected is not deleted, but can be deleted on request (Section 7).
 
 ### 2.6 What we do not collect
 
@@ -76,11 +82,13 @@ The Service relies on these providers, each of which processes data under its ow
 | Provider | Role | What it handles |
 |---|---|---|
 | Discord Inc. | Platform and sign-in | Everything the Bot receives |
-| Cloudflare, Inc. | Hosts the Panel's server and database | Log entries, Server statistics, Server snapshots and Panel sessions |
+| Cloudflare, Inc. | Hosts the Panel's server and database | Log entries, Server statistics, Server snapshots, Panel sessions and level import files |
 | GitHub, Inc. | Hosts the Panel's website | Standard web request logs |
 | Oracle Corporation | Runs the Bot | Everything in Section 2 |
 
 These providers may store and process data in the United States and in other countries.
+
+When a member brings their level over from another bot (Section 2.3), the request goes to that bot's service (MEE6, Tatsu or Amari), which handles it under its own terms.
 
 ## 6. How long we keep it
 
@@ -90,7 +98,9 @@ These providers may store and process data in the United States and in other cou
 | Server statistics | Daily for 90 days, then as weekly and monthly totals until the Bot leaves the Server |
 | Daily message counts | 30 days |
 | Usage statistics | Until deleted on request, or until the Server's administrators delete them |
-| Levels and XP | Until the Server's administrators reset them, or until the member opts out |
+| Levels and XP, including levels brought over from other bots | Until the Server's administrators reset them, or until the member opts out |
+| Level import files | On the Panel's server until the Bot reads them (at most 30 days), then up to 30 minutes while the import is previewed |
+| XP before and after the latest level import | Until the next import or an undo, or until the member opts out |
 | Warnings and tickets | Until deleted by the Server's administrators or on request |
 | Ticket transcripts | Up to 30 days |
 | Raid records | The 20 most recent raids |

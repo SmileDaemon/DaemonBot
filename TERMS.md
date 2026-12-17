@@ -16,6 +16,8 @@ You must meet the minimum age required by Discord and by the law where you live.
 
 Before the Bot can be set up in a new Server, an administrator must accept these Terms and the Privacy Policy in the Panel. Until then, the Bot's commands, apart from /help, and the Panel's settings for that Server are locked. The lock does not pause the Bot's automatic features: it keeps the records and statistics described in the Privacy Policy from the time it joins (see Section 2.5 there). If an administrator declines, the Bot leaves the Server, and information already collected is kept until deleted on request.
 
+Servers that added the Bot before November 3, 2026 must also accept these Terms and the Privacy Policy. They are asked in the Server and have 14 days to accept. Nothing changes before then; after that, the same lock applies until an administrator accepts.
+
 If you add the Bot to a Server or manage its settings, you:
 
 - confirm that you have authority to do so for that Server;
@@ -48,7 +50,7 @@ The Service is provided free of charge and may be unavailable, interrupted or di
 
 ## 8. Disclaimer of warranties
 
-THE SERVICE IS PROVIDED "AS IS" AND "AS AVAILABLE", WITHOUT WARRANTIES OF ANY KIND, WHETHER EXPRESS OR IMPLIED. THIS INCLUDES WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, NON-INFRINGEMENT, ACCURACY AND UNINTERRUPTED OPERATION. Statistics are estimates and may be incomplete or inaccurate. Automatic moderation and security features may act on legitimate activity or miss harmful activity.
+THE SERVICE IS PROVIDED "AS IS" AND "AS AVAILABLE", WITHOUT WARRANTIES OF ANY KIND, WHETHER EXPRESS OR IMPLIED. THIS INCLUDES WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, NON-INFRINGEMENT, ACCURACY AND UNINTERRUPTED OPERATION. Statistics are estimates and may be incomplete or inaccurate. Levels imported or brought over from other bots may not match those bots exactly. Automatic moderation and security features may act on legitimate activity or miss harmful activity.
 
 ## 9. Limitation of liability
 
