@@ -110,6 +110,8 @@ When a member brings their level over from another bot (Section 2.3), the reques
 | Record of changes made through the Panel | 30 days |
 | Each Server's latest snapshot | Replaced on every update, and deleted when the Bot leaves the Server |
 
+**Earlier copy of the Panel's data:** in December 2026 the Panel moved to a new hosting account with the same provider. We can no longer access the previous account, so the copy of the Panel's data held there is no longer used or updated, no new sign-ins to it are possible, and we cannot currently change or delete it, including on request. Its own daily cleanup still removes log entries after 90 days and expired sign-ins for as long as it runs.
+
 ## 7. Your choices and rights
 
 - **Server administrators** can have usage statistics turned off for their Server the same way members opt out: by emailing smiledaemon77@gmail.com with the Server's name or ID. Collection of that information then stops for the Server.
