@@ -6,6 +6,8 @@
 #   OWNER_IDS               your Discord user ID (comma-separate several); owners can edit the word list
 
 name = "daemonbot-panel"
+# The Cloudflare account it runs in, so a sign-in to another account fails before anything is sent.
+account_id = "0b47de602945b437e6497503394b546a"
 main = "src/index.js"
 compatibility_date = "2026-09-01"
 
@@ -21,7 +23,7 @@ DISCORD_CLIENT_ID = "1565394759554568252"
 binding = "DB"
 database_name = "daemonbot-panel"
 # Printed by `npx wrangler d1 create daemonbot-panel`
-database_id = "d00fb052-6f50-43de-aa5a-a37383e765cd"
+database_id = "72c7140e-7a92-42b7-83e3-8bc409b95c9b"
 migrations_dir = "migrations"
 
 # Daily cleanup: logs older than 90 days, expired sign-ins, old panel changes.
