@@ -17,7 +17,7 @@ SITE_ORIGIN = "https://smiledaemon.github.io"
 # The path under that origin, e.g. /DaemonBot/ for a project site
 SITE_PATH = "/DaemonBot/"
 # Developer Portal → your app → General Information → Application ID
-DISCORD_CLIENT_ID = "1565394759554568252"
+DISCORD_CLIENT_ID = "1583247352246964389"
 
 [[d1_databases]]
 binding = "DB"
