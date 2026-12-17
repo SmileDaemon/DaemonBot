@@ -143,6 +143,10 @@ select, input[type=text], input[type=search], input[type=number], textarea {
 }
 select:focus, input:focus, textarea:focus, button:focus-visible, a:focus-visible { outline: 1px solid var(--bright); outline-offset: 1px; }
 input::placeholder, textarea::placeholder { color: var(--muted); opacity: .8; }
+input[type=file] { font: inherit; color: var(--muted); max-width: 100%; }
+input[type=file]::file-selector-button { font: inherit; border: 1px solid var(--text); border-radius: 0; background: transparent; color: var(--text); padding: 5px 12px; margin-right: 10px; cursor: pointer; }
+input[type=file]::file-selector-button:hover { background: var(--text); color: var(--bg); }
+.import-preview, .import-last { border-top: 1px dashed var(--border); margin-top: 16px; padding-top: 12px; }
 option { background: var(--bg); color: var(--text); }
 textarea { width: 100%; min-height: 360px; font-size: .88rem; }
 label.field { display: grid; gap: 4px; margin-bottom: 14px; }

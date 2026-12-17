@@ -68,6 +68,8 @@ Warnings, tickets, game, voice, activity and connection stats, and per-server se
 
 **Update notes.** When you ship something servers should know about, add an entry to `UPDATES` in [src/features/updates.js](src/features/updates.js) with the day it ships (Eastern time). When the bot restarts with it, each server gets a note in its log channel; notes from the same day share one message, which is edited as more arrive.
 
+**Levels from other bots.** A server's latest spreadsheet import is kept in `data/levelimports.json` so it can be undone; the next import or its undo replaces it, and an opt-out takes the member out of it. `/claim-level` reads MEE6's public leaderboard with no key; Tatsu and Amari need `TATSU_API_KEY` and `AMARI_API_KEY` in `.env` (the VM's too), or they aren't offered.
+
 ### Adding commands
 Drop a file in any folder under `src/commands/` exporting `default { data, execute }` (see `src/commands/general/ping.js`), then `npm run deploy`.
 
@@ -139,7 +141,7 @@ The panel is a website for managing the bot from any browser, including your pho
 
 The bot only makes outgoing requests to the worker, every 10 seconds, so nothing on your PC is opened to the internet. Changes made in the panel wait in the worker until the bot collects them, which usually takes a few seconds. If the bot is offline, the panel shows what it last reported and applies changes when the bot is back.
 
-**Who can use it:** anyone who signs in with Discord can manage the servers where they have **Manage Server** or **Administrator**, and only those servers. People listed in `OWNER_IDS` can see every server the bot is in, plus the bot-wide word list. Each change made in the panel is posted in that server's log channel with the name of whoever made it.
+**Who can use it:** anyone who signs in with Discord can manage the servers where they have **Manage Server** or **Administrator**, and only those servers. Sign-in lasts a week, so that isn't the only check: each server's report from the bot lists who can manage it now (its owner and members with Manage Server, when the bot has the whole member list), the panel goes by that list, and the bot checks again before applying any change. Someone who loses Manage Server or leaves loses the server in the panel within a few seconds. People listed in `OWNER_IDS` can see every server the bot is in, plus the bot-wide word list. Each change made in the panel is posted in that server's log channel with the name of whoever made it.
 
 **What's stored in Cloudflare:** a copy of every log entry, including the text of deleted messages, kept for 90 days. Also counts (messages per channel, joins, commands and so on): daily for 90 days, then rolled into weekly rows until 400 days, then monthly rows kept while the bot is in the server. Rolled-up rows keep each breakdown's top 25 keys and add the rest up as `(other)`; totals stay exact. The daily cleanup does the rolling (`rollUpStats` in `worker/src/index.js`). Plus each server's latest snapshot (settings, warnings, tickets, tracker totals).
 

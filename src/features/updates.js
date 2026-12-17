@@ -16,6 +16,8 @@ const UPDATES = [
   { id: 'join-gate-own', date: '2026-11-03', text: 'The join gate can be set up for you, or use a role and channel you choose.' },
   { id: 'ticket-transcripts', date: '2026-11-03', text: "Closed tickets now keep a **transcript**. A server's transcripts are all deleted together every 30 days; download them with `/ticket export` (or **Send to me** in the control panel). You'll get a reminder a week before." },
   { id: 'update-notes', date: '2026-11-03', text: "These notes: when the bot gets new features, they're listed here. Turn them off in the control panel's Settings." },
+  { id: 'level-import', date: '2026-12-16', text: "**Import levels** from another bot's leaderboard export (CSV) in the control panel's Levels settings. Preview it first, choose how it combines with the levels here, and undo it in one step if needed." },
+  { id: 'level-claims', date: '2026-12-16', text: '**`/claim-level`**: members can bring their level over from MEE6, Tatsu or Amari themselves, once each. Turn it on with `/levels claims`.' },
 ];
 
 const ZONE = 'America/New_York';

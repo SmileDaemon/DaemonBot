@@ -5,6 +5,7 @@ import { handleMessageQuotes } from './features/messageQuotes.js';
 import { registerActivityTracker } from './features/activityTracker.js';
 import { registerConnectionTracker } from './features/connectionTracker.js';
 import { registerGameTracker } from './features/gameTracker.js';
+import { registerLevelClaims } from './features/levelClaims.js';
 import { registerLevels } from './features/levels.js';
 import { registerSecurity } from './features/security.js';
 import { registerServerLogs } from './features/serverLogs.js';
@@ -141,7 +142,10 @@ if (gamesEnabled) registerGameTracker(client);
 if (voiceEnabled) registerVoiceTracker(client);
 if (activityEnabled) registerActivityTracker(client);
 if (connectionsEnabled) registerConnectionTracker(client);
-if (levelsEnabled) registerLevels(client);
+if (levelsEnabled) {
+  registerLevels(client);
+  registerLevelClaims(client);
+}
 if (statChannelsEnabled) registerStatChannels(client);
 if (tempVoiceEnabled) registerTempVoice(client);
 if (securityEnabled) registerSecurity(client);

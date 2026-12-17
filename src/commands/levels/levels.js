@@ -6,6 +6,7 @@ import {
   levelMessage,
   levelSettings,
   levelsIn,
+  MERGE_MODES,
   saveLevelSettings,
   setXp,
   XP_DEFAULTS,
@@ -95,6 +96,18 @@ export default {
         .addUserOption((o) => o.setName('member').setDescription('Member').setRequired(true))
         .addIntegerOption((o) => o.setName('xp').setDescription('Total XP').setRequired(true).setMinValue(0).setMaxValue(100_000_000)),
     )
+    .addSubcommand((s) =>
+      s
+        .setName('claims')
+        .setDescription('Let members bring their level over from MEE6, Tatsu or Amari with /claim-level')
+        .addBooleanOption((o) => o.setName('enabled').setDescription('On or off').setRequired(true))
+        .addStringOption((o) =>
+          o
+            .setName('mode')
+            .setDescription('How a claimed level is combined with the one here (default: keep the higher)')
+            .addChoices(...Object.entries(MERGE_MODES).map(([value, name]) => ({ name, value }))),
+        ),
+    )
     .addSubcommand((s) => s.setName('view').setDescription('Show the level settings and rewards'))
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
     .setContexts(InteractionContextType.Guild),
@@ -118,6 +131,7 @@ export default {
           { name: 'XP', value: xpText(settings.xp) },
           { name: 'Level-up message', value: `\`${settings.message ?? DEFAULT_LEVEL_MESSAGE}\`${settings.message ? '' : ' (default)'}` },
           { name: 'Rewards', value: rewards.length ? rewards.map(([lvl, id]) => `Level ${lvl}: <@&${id}>`).join('\n') : 'None (`/levels reward add`)' },
+          { name: 'Claiming levels from other bots', value: settings.claim.enabled ? `On: ${MERGE_MODES[settings.claim.mode].toLowerCase()}` : 'Off (`/levels claims`)' },
         );
       return interaction.reply({ embeds: [embed], ...ephemeral() });
     }
@@ -144,6 +158,17 @@ export default {
       const preview = levelMessage(text, { member: interaction.member, level: 5 });
       await interaction.reply(ephemeral(`Level-up message ${text ? 'set' : 'back to the default'}. It will look like this:\n\n${preview}`, 'success'));
       return log('Level-up message changed', [{ name: 'Message', value: (text ?? `${DEFAULT_LEVEL_MESSAGE} (default)`).slice(0, 1024) }]);
+    }
+
+    if (sub === 'claims') {
+      const claim = { ...settings.claim, enabled: interaction.options.getBoolean('enabled', true) };
+      claim.mode = interaction.options.getString('mode') ?? claim.mode;
+      saveLevelSettings(guild.id, { claim });
+      const text = claim.enabled
+        ? `Members can now bring their level over from MEE6, Tatsu or Amari with \`/claim-level\`, once each. A claimed level is combined with the one here: ${MERGE_MODES[claim.mode].toLowerCase()}.`
+        : 'Members can no longer claim levels from other bots. Levels already claimed stay.';
+      await interaction.reply(ephemeral(text, 'success'));
+      return log(`Level claims turned ${claim.enabled ? 'on' : 'off'}`, [{ name: 'Combined', value: MERGE_MODES[claim.mode] }]);
     }
 
     if (sub === 'enable') {

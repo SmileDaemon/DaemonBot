@@ -6,7 +6,7 @@ const FEATURES = {
   moderation: 'Moderation: `/warn`, `/timeout`, `/kick`, `/ban`, `/purge`, `/channel lock`',
   logging: 'Logging: `/setup logs`',
   filter: 'Word filter: `/config filter`',
-  levels: 'Levels and leaderboard: `/levels`, `/level`, `/leaderboard`',
+  levels: 'Levels and leaderboard: `/levels`, `/level`, `/leaderboard`; bring levels over with `/claim-level` or a CSV import in the control panel',
   tickets: 'Tickets: `/setup tickets`',
   stats: 'Server stats channels: `/setup serverstats`',
   tempvoice: 'Temporary voice channels: `/setup tempvoice`',
@@ -53,7 +53,7 @@ const STEPS = [
   '**1. Set up the replacements.** Run `/setup full` for the defaults, or the `/setup` command for each feature listed above. Put my role above any roles I hand out (level rewards) or moderate.',
   "**2. Turn off the overlapping parts of the old bot**, in its dashboard or settings, one feature at a time. Running both means double level-up messages, logs and moderation, and two bots fighting over the same channels.",
   "**3. Run side by side for a few days** with only my versions on. Let open tickets in the old bot finish rather than moving them.",
-  "**4. Bring over what you can.** Levels don't transfer automatically; set your top members with `/levels setxp`. Copy any warnings or case notes you need to keep.",
+  "**4. Bring over what you can.** Import levels from the old bot's leaderboard export (CSV) in the control panel's Levels settings, or turn on `/levels claims` so members can bring theirs from MEE6, Tatsu or Amari with `/claim-level`. Copy any warnings or case notes you need to keep.",
   '**5. Clean up its leftovers:** its ticket panel, stat channels and "join to create" channel, and any channels it made that you no longer use.',
   "**6. Remove the old bot:** Server Settings → Members, find it, then **Kick**. Then delete its role in Server Settings → Roles if it's left behind.",
 ];

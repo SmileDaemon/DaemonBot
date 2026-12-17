@@ -17,6 +17,20 @@ const dirty = new Set();
 /** XP needed to go from `level` to the next one: 100, 155, 220, 295, ... */
 const xpForNext = (level) => 5 * level ** 2 + 50 * level + 100;
 
+/** Total XP at the start of a level, with no progress towards the next. */
+export function xpAtLevel(level) {
+  let xp = 0;
+  for (let l = 0; l < level; l++) xp += xpForNext(l);
+  return xp;
+}
+
+/**
+ * How XP brought over from somewhere else (a spreadsheet import, or a member's claim from another bot) is
+ * combined with what they have here.
+ */
+export const MERGE_MODES = { replace: 'Replace what they have', higher: 'Keep the higher of the two', add: 'Add them together' };
+export const mergeXp = (current, incoming, mode) => (mode === 'replace' ? incoming : mode === 'add' ? current + incoming : Math.max(current, incoming));
+
 /** Level reached with this much XP, plus progress towards the next: { level, into, needed }. */
 export function levelFromXp(xp) {
   let level = 0;
@@ -41,6 +55,8 @@ export function levelSettings(guildId) {
     ...saved,
     enabled: process.env.ENABLE_LEVELS === 'true' && config.levels !== false,
     xp: { ...XP_DEFAULTS, ...saved.xp },
+    // Whether members may bring their level over from another bot with /claim-level, and how it's combined.
+    claim: { enabled: false, mode: 'higher', ...saved.claim },
   };
 }
 
@@ -78,6 +94,26 @@ export const ranking = (guildId) =>
 function save() {
   for (const guildId of dirty) levels.set(guildId, levelsIn(guildId));
   dirty.clear();
+}
+
+/**
+ * Sets someone's XP with no reward roles or announcement, or removes their record with null (imports and
+ * their undo), and saves straight away so the undo record and the levels never disagree after a restart.
+ */
+export function storeXp(guildId, userId, xp) {
+  const data = levelsIn(guildId);
+  if (xp === null) delete data[userId];
+  else (data[userId] ??= { xp: 0, lastMessageAt: 0 }).xp = Math.max(0, Math.round(xp));
+  dirty.add(guildId);
+}
+export const saveLevelsNow = save;
+
+/** Notes that a member brought their level over from another bot, so /claim-level works once per member. */
+export function markClaimed(guildId, userId, claimed) {
+  const rec = (levelsIn(guildId)[userId] ??= { xp: 0, lastMessageAt: 0 });
+  rec.claimed = claimed;
+  dirty.add(guildId);
+  save();
 }
 
 /** Gives every reward role due at this level that the member doesn't have yet. Returns the roles given. */

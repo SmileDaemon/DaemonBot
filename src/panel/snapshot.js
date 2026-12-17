@@ -1,9 +1,11 @@
-import { ChannelType } from 'discord.js';
+import { ChannelType, GatewayIntentBits, PermissionFlagsBits } from 'discord.js';
 import { activityIn } from '../features/activityTracker.js';
 import { backupStats } from '../features/backups.js';
 import { connectionsIn } from '../features/connectionTracker.js';
 import { gamesOf, liveMs } from '../features/gameTracker.js';
 import { fullSetupDone } from '../features/fullSetup.js';
+import { claimSources } from '../features/levelClaims.js';
+import { importStatus } from '../features/levelImport.js';
 import { DEFAULT_LEVEL_MESSAGE, levelSettings, XP_DEFAULTS } from '../features/levels.js';
 import { securityStatus } from '../features/security.js';
 import { statSettings } from '../features/statChannels.js';
@@ -20,6 +22,24 @@ const userName = (guild, id) =>
   guild.members.cache.get(id)?.displayName ?? guild.client.users.cache.get(id)?.username ?? `Unknown (${id})`;
 
 const WEEK = 7 * 24 * 60 * 60_000;
+
+const MAX_MANAGERS = 1000;
+
+/**
+ * Who can manage this server right now (its owner, and members with Manage Server or Administrator), so the
+ * panel can check each request: sign-in only says who could when they signed in, up to a week before.
+ * null when the bot doesn't have the whole member list (no Server Members intent, or not fetched yet) or the
+ * list is very long; the panel then goes by sign-in alone, and the bot still checks each change it applies.
+ */
+function managersOf(guild) {
+  if (!guild.client.options.intents.has(GatewayIntentBits.GuildMembers) || guild.members.cache.size < guild.memberCount) return null;
+  const ids = new Set([guild.ownerId]);
+  for (const member of guild.members.cache.values()) {
+    if (!member.user.bot && member.permissions.has(PermissionFlagsBits.ManageGuild)) ids.add(member.id);
+    if (ids.size > MAX_MANAGERS) return null;
+  }
+  return [...ids];
+}
 
 /**
  * Voice time in this server's channels, per member and per channel. Records are per user across every
@@ -194,6 +214,7 @@ export function guildSnapshot(guild) {
     name: guild.name,
     icon: guild.iconURL({ size: 128 }),
     memberCount: guild.memberCount,
+    managers: managersOf(guild),
     features: {
       serverLogs: env('ENABLE_SERVER_LOGS'),
       wordFilter: env('ENABLE_WORD_FILTER'),
@@ -216,7 +237,17 @@ export function guildSnapshot(guild) {
       activityTracking: config.activityTracking !== false,
       connectionTracking: config.connectionTracking !== false,
       levels: levelSettings(guild.id).enabled,
-      levelConfig: (({ announce, message, xp, rewards }) => ({ announce, message, xp, rewards, defaultMessage: DEFAULT_LEVEL_MESSAGE, xpDefaults: XP_DEFAULTS }))(levelSettings(guild.id)),
+      levelConfig: (({ announce, message, xp, rewards, claim }) => ({
+        announce,
+        message,
+        xp,
+        rewards,
+        claim,
+        claimSources: claimSources(),
+        defaultMessage: DEFAULT_LEVEL_MESSAGE,
+        xpDefaults: XP_DEFAULTS,
+      }))(levelSettings(guild.id)),
+      levelImport: importStatus(guild),
       fullSetup: fullSetupDone(guild.id),
       tickets: config.tickets ?? null,
       statChannels: statSettings(guild),

@@ -70,8 +70,19 @@ export const optOuts = createStore('optouts');
 /** Whether this person has opted out of statistics in this server. */
 export const isOptedOut = (guildId, userId) => Boolean(optOuts.get(guildId, {})[userId]);
 
-/** Levels, keyed by guild ID: { [userId]: { xp, lastMessageAt } }. Settings are in guildConfig.levels (on/off) and guildConfig.levelConfig. */
+/**
+ * Levels, keyed by guild ID: { [userId]: { xp, lastMessageAt, claimed? } }. `claimed` is { from, at, xp, level }
+ * once the member has brought their level over from another bot. Settings are in guildConfig.levels (on/off)
+ * and guildConfig.levelConfig.
+ */
 export const levels = createStore('levels');
+
+/**
+ * Each server's latest spreadsheet import of levels, kept so it can be undone, keyed by guild ID:
+ * { at, by: { id, username }, basis, mode, count, entries: { [userId]: [xpBefore or null, xpAfter] } }.
+ * Replaced by the next import, removed by its undo; a member who opts out is taken out of it.
+ */
+export const levelImports = createStore('levelimports');
 
 /** Warnings, keyed by guild ID: { [userId]: [{ reason, moderatorId, at }] } */
 export const warnings = createStore('warnings');

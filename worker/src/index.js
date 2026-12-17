@@ -33,6 +33,10 @@ const COMMANDS = {
   'tempvoice.remove': 'guild',
   'tickets.setup': 'guild',
   'levels.update': 'guild',
+  'levelimport.preview': 'guild',
+  'levelimport.apply': 'guild',
+  'levelimport.cancel': 'guild',
+  'levelimport.undo': 'guild',
   'setup.full': 'guild',
   'setup.reset': 'guild',
   'security.update': 'guild',
@@ -54,6 +58,15 @@ const COMMANDS = {
   'optout.add': 'owner',
   'optout.remove': 'owner',
 };
+
+// Changes that carry a file, and how large it may be (bytes of JSON, as UTF-8). Everything else: 100,000.
+// A level import is the other bot's spreadsheet export: up to 50,000 rows (MAX_ROWS in the bot) of about
+// 31–34 bytes each as JSON, which stays under D1's 2,000,000-byte row limit.
+const LARGE_PAYLOADS = { 'levelimport.preview': 1_800_000 };
+// The same, as an SQL list for "type IN (…)". The names are fixed here, never from a request.
+const FILE_TYPES_SQL = Object.keys(LARGE_PAYLOADS).map((type) => `'${type}'`).join(', ');
+// Changes one person (other than an owner) may have waiting for the bot at once, of which one may carry a file.
+const MAX_WAITING = 10;
 
 // Statistics are switched on and off at a server's request by email, like a member's opt-out, so only
 // the owner can change these settings.
@@ -215,7 +228,7 @@ async function route(request, env, url) {
 
     if (parts[1] === 'guilds' && parts[2]) {
       const guildId = parts[2];
-      requireGuild(session, guildId);
+      await requireGuild(env, session, guildId);
       const sub = parts[3] ?? '';
       if (sub === '' && method === 'GET') return getGuild(env, session, guildId);
       if (sub === 'stats' && method === 'GET') return getStats(env, guildId, url);
@@ -354,6 +367,7 @@ function bearer(request) {
 }
 
 const ownerIds = (env) => (env.OWNER_IDS ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+const isOwnerId = (env, userId) => ownerIds(env).includes(userId) || env.DEV_LOGIN === '1';
 
 async function requireSession(request, env) {
   const token = bearer(request);
@@ -367,12 +381,28 @@ async function requireSession(request, env) {
     username: row.username,
     avatar: row.avatar,
     guildIds: JSON.parse(row.guild_ids),
-    isOwner: ownerIds(env).includes(row.user_id) || env.DEV_LOGIN === '1',
+    isOwner: isOwnerId(env, row.user_id),
   };
 }
 
-function requireGuild(session, guildId) {
-  if (!session.isOwner && !session.guildIds.includes(guildId)) {
+// The `managers` list in a server's report, as JSON text (or NULL when the report has none).
+const MANAGERS_SQL = "json_extract(snapshot, '$.managers') AS managers";
+
+/**
+ * Whether someone may manage a server here. Sign-in records the servers they could manage then, and a
+ * sign-in lasts a week. The bot's reports say who can manage each server now (`managers`, sent when it has
+ * the whole member list), so someone who has lost Manage Server since, or left, loses the server here too.
+ * Without a list, sign-in decides, and the bot checks each change again before applying it.
+ */
+function manages(session, guildId, managers) {
+  if (session.isOwner) return true;
+  if (!session.guildIds.includes(guildId)) return false;
+  return managers == null || JSON.parse(managers).includes(session.userId);
+}
+
+async function requireGuild(env, session, guildId) {
+  const row = session.isOwner ? null : await env.DB.prepare(`SELECT ${MANAGERS_SQL} FROM guilds WHERE id = ?`).bind(guildId).first();
+  if (!manages(session, guildId, row?.managers)) {
     throw new HttpError(403, 'You need Manage Server in that server to manage it here.');
   }
 }
@@ -389,11 +419,11 @@ async function botStatus(env) {
 
 async function me(env, session) {
   const { results } = await env.DB.prepare(
-    "SELECT id, name, icon, member_count, updated_at, json_extract(snapshot, '$.settings.terms.accepted') AS terms FROM guilds ORDER BY name",
+    `SELECT id, name, icon, member_count, updated_at, json_extract(snapshot, '$.settings.terms.accepted') AS terms, ${MANAGERS_SQL} FROM guilds ORDER BY name`,
   ).all();
   const allowed = await statsAccessFor(env);
   const guilds = results
-    .filter((g) => session.isOwner || session.guildIds.includes(g.id))
+    .filter((g) => manages(session, g.id, g.managers))
     // Only a server the bot reports as not having accepted is locked; older reports say nothing about it.
     .map((g) => ({ id: g.id, name: g.name, icon: g.icon, memberCount: g.member_count, statsAccess: allowed(g.id), termsAccepted: g.terms !== 0 }));
   return json({
@@ -407,6 +437,7 @@ async function getGuild(env, session, guildId) {
   const row = await env.DB.prepare('SELECT * FROM guilds WHERE id = ?').bind(guildId).first();
   if (!row) throw new HttpError(404, "The bot hasn't reported this server yet.");
   const snapshot = JSON.parse(row.snapshot);
+  delete snapshot.managers; // for checking access only; the panel doesn't show it
   const statsAccess = (await statsAccessFor(env))(guildId);
   if (!statsAccess) hideStats(snapshot);
   return json({
@@ -431,7 +462,8 @@ async function getStats(env, guildId, url) {
 }
 
 async function getLogs(env, guildId, url) {
-  const limit = Math.min(Number(url.searchParams.get('limit')) || 50, 200);
+  // At least 1: SQLite reads a negative LIMIT as no limit at all.
+  const limit = Math.min(Math.max(1, Number(url.searchParams.get('limit')) || 50), 200);
   const before = Number(url.searchParams.get('before')) || Number.MAX_SAFE_INTEGER;
   const q = (url.searchParams.get('q') ?? '').trim();
   const like = `%${q.replace(/[%_\\]/g, (c) => `\\${c}`)}%`;
@@ -463,8 +495,8 @@ async function getLogs(env, guildId, url) {
 async function search(env, session, url) {
   const q = (url.searchParams.get('q') ?? '').trim().toLowerCase();
   if (q.length < 2) throw new HttpError(400, 'Type at least 2 characters of a name, or a user ID.');
-  const { results } = await env.DB.prepare('SELECT id, name, icon, snapshot FROM guilds ORDER BY name').all();
-  const guilds = results.filter((g) => session.isOwner || session.guildIds.includes(g.id));
+  const { results } = await env.DB.prepare(`SELECT id, name, icon, snapshot, ${MANAGERS_SQL} FROM guilds ORDER BY name`).all();
+  const guilds = results.filter((g) => manages(session, g.id, g.managers));
   const ids = JSON.stringify(guilds.map((g) => g.id));
   const statsAllowed = await statsAccessFor(env);
 
@@ -644,7 +676,8 @@ async function getWordlist(env, session) {
 async function postCommand(request, env, session, guildId) {
   const body = await request.json().catch(() => null);
   const type = body?.type;
-  const scope = COMMANDS[type];
+  // Own keys only: "constructor", "toString" or "__proto__" must not pass as a change.
+  const scope = Object.hasOwn(COMMANDS, type) ? COMMANDS[type] : null;
   if (!scope) throw new HttpError(400, `Unknown change "${type}".`);
   if (scope === 'owner' && !session.isOwner) throw new HttpError(403, "Only the bot's owner can do that.");
   if (scope === 'guild' && !guildId) throw new HttpError(400, 'That change needs a server.');
@@ -652,19 +685,35 @@ async function postCommand(request, env, session, guildId) {
     throw new HttpError(403, "To turn statistics off for this server, email the bot's operator (Privacy Policy, section 7).");
   }
   const payload = JSON.stringify(body.payload ?? {});
-  if (payload.length > 100_000) throw new HttpError(413, 'That is too large.');
+  const withFile = Object.hasOwn(LARGE_PAYLOADS, type);
+  // Bytes, not characters: D1's limit is in bytes, and accented or emoji names take more than one.
+  if (new TextEncoder().encode(payload).length > (withFile ? LARGE_PAYLOADS[type] : 100_000)) throw new HttpError(413, 'That is too large.');
 
+  // Every server shares one queue, which the bot takes oldest first, and anyone can manage a server of their
+  // own. So one person (other than an owner) may have only a few changes waiting, and only one file: otherwise
+  // they could fill the database (500 MB) with imports and hold up every server's changes. The check and the
+  // insert are one statement, so requests sent at the same moment can't all slip past it.
   const row = await env.DB.prepare(
-    'INSERT INTO commands (guild_id, type, payload, user_id, username, created_at) VALUES (?, ?, ?, ?, ?, ?) RETURNING id',
+    `INSERT INTO commands (guild_id, type, payload, user_id, username, created_at)
+     SELECT ?1, ?2, ?3, ?4, ?5, ?6
+     WHERE ?7 OR (SELECT COUNT(*) < ?8 AND (NOT ?9 OR COALESCE(SUM(type IN (${FILE_TYPES_SQL})), 0) = 0)
+                  FROM commands WHERE status IN ('pending', 'sent') AND user_id = ?4)
+     RETURNING id`,
   )
-    .bind(guildId, type, payload, session.userId, session.username, Date.now())
+    .bind(guildId, type, payload, session.userId, session.username, Date.now(), session.isOwner ? 1 : 0, MAX_WAITING, withFile ? 1 : 0)
     .first();
+  if (!row) throw new HttpError(429, 'Your earlier changes are still waiting for the bot. Try again once they have been applied.');
   return json({ id: row.id, status: 'pending' }, 202);
 }
 
 async function getCommand(env, session, id) {
-  const row = await env.DB.prepare('SELECT * FROM commands WHERE id = ?').bind(Number(id)).first();
-  if (!row || (row.guild_id ? !(session.isOwner || session.guildIds.includes(row.guild_id)) : !session.isOwner)) {
+  const row = await env.DB.prepare(
+    `SELECT c.id, c.guild_id, c.type, c.status, c.result, json_extract(g.snapshot, '$.managers') AS managers
+     FROM commands c LEFT JOIN guilds g ON g.id = c.guild_id WHERE c.id = ?`,
+  )
+    .bind(Number(id))
+    .first();
+  if (!row || (row.guild_id ? !manages(session, row.guild_id, row.managers) : !session.isOwner)) {
     throw new HttpError(404, 'Not found.');
   }
   return json({ id: row.id, type: row.type, status: row.status, result: row.result ? JSON.parse(row.result) : null });
@@ -749,9 +798,10 @@ async function botSync(request, env) {
     );
   }
 
+  // A file sent with a change (a level import's spreadsheet) isn't kept once the bot has read it.
   for (const r of body.results ?? []) {
     writes.push(
-      env.DB.prepare('UPDATE commands SET status = ?, result = ?, done_at = ? WHERE id = ?').bind(
+      env.DB.prepare(`UPDATE commands SET status = ?, result = ?, done_at = ?, payload = CASE WHEN type IN (${FILE_TYPES_SQL}) THEN '{}' ELSE payload END WHERE id = ?`).bind(
         r.ok ? 'done' : 'failed',
         JSON.stringify({ message: r.message ?? null }),
         now,
@@ -775,6 +825,7 @@ async function botSync(request, env) {
   return json({
     commands: results
       .sort((a, b) => a.id - b.id)
-      .map((c) => ({ id: c.id, guildId: c.guild_id, type: c.type, payload: JSON.parse(c.payload), user: { id: c.user_id, username: c.username } })),
+      // owner: may manage any server, so the bot doesn't check their permissions in it.
+      .map((c) => ({ id: c.id, guildId: c.guild_id, type: c.type, payload: JSON.parse(c.payload), user: { id: c.user_id, username: c.username, owner: isOwnerId(env, c.user_id) } })),
   });
 }

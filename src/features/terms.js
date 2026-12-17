@@ -16,9 +16,13 @@ import { defaultLogChannel, setLogChannel } from './fullSetup.js';
 
 // A server that adds the bot has to accept the Terms of Service and Privacy Policy, in the control panel,
 // before it can be set up. Until then its commands and the panel's changes are locked. Declining makes the
-// bot leave. Servers the bot was already in when this started are treated as having accepted.
+// bot leave. Servers the bot was already in when this started have to accept too, but get GRACE_DAYS from
+// being told (in their log channel) before they lock the same way; nothing changes for them until then.
 
 const REQUIRED_SINCE = Date.parse('2026-11-03T06:00:00Z');
+const DAY = 24 * 60 * 60_000;
+const GRACE_DAYS = 14;
+const REMIND_BEFORE_MS = 3 * DAY;
 const P = PermissionFlagsBits;
 
 const termsOf = (guildId) => guildConfig.get(guildId, {}).terms ?? null;
@@ -26,16 +30,34 @@ function saveTerms(guildId, terms) {
   guildConfig.set(guildId, { ...guildConfig.get(guildId, {}), terms });
 }
 
-/** Whether a server is still waiting to accept: one the bot joined since this started, that hasn't accepted. */
+/** A server the bot was in before accepting the terms was required: it gets a grace period instead of the welcome. */
+const joinedBefore = (guild) => (guild.members.me?.joinedTimestamp ?? Date.now()) < REQUIRED_SINCE;
+/** Whether someone has accepted both documents for this server. */
+export const termsAccepted = (guildId) => Boolean(termsOf(guildId)?.acceptedAt);
+
+/** Whether a server is locked until it accepts: a new one straight away, an older one once its grace period is over. */
 export function termsLocked(guild) {
-  if (termsOf(guild.id)?.acceptedAt) return false;
-  return (guild.members.me?.joinedTimestamp ?? Date.now()) >= REQUIRED_SINCE;
+  const terms = termsOf(guild.id);
+  if (terms?.acceptedAt) return false;
+  if (!joinedBefore(guild)) return true;
+  return Boolean(terms?.graceUntil) && Date.now() >= terms.graceUntil;
 }
 
-/** For the control panel. */
+/**
+ * For the control panel. `accepted` is false only while the server is locked (the worker locks the panel to its
+ * terms page on that); `required` is true until someone accepts, which during a grace period is while
+ * `accepted` is still true. `graceUntil` is when an older server locks, or null.
+ */
 export function termsStatus(guild) {
   const terms = termsOf(guild.id);
-  return { accepted: !termsLocked(guild), acceptedAt: terms?.acceptedAt ?? null, by: terms?.by ?? null, logChannelSet: Boolean(guildConfig.get(guild.id, {}).logChannelId) };
+  return {
+    accepted: !termsLocked(guild),
+    required: !terms?.acceptedAt,
+    graceUntil: !terms?.acceptedAt && joinedBefore(guild) ? terms?.graceUntil ?? null : null,
+    acceptedAt: terms?.acceptedAt ?? null,
+    by: terms?.by ?? null,
+    logChannelSet: Boolean(guildConfig.get(guild.id, {}).logChannelId),
+  };
 }
 
 /** Where the bot's link sends people: the worker passes it on to the panel's terms page for this server. */
@@ -129,13 +151,77 @@ async function setWelcomeLogChannel(guild, user, channel) {
 
 /** Records that someone accepted both documents for this server, which unlocks it. */
 export async function acceptTerms(guild, user, via) {
-  if (!termsLocked(guild)) return false;
+  if (termsAccepted(guild.id)) return false;
   const terms = termsOf(guild.id);
+  const older = joinedBefore(guild);
   saveTerms(guild.id, { acceptedAt: Date.now(), by: { id: user.id, username: user.username }, via });
+  const next = older ? 'Nothing else to do; everything carries on as before.' : 'The bot is unlocked: run `/setup full`, or set things up in the control panel.';
   const prompt = await guild.channels.cache.get(terms?.promptChannelId)?.messages.fetch(terms.promptMessageId).catch(() => null);
-  await prompt?.edit({ embeds: [new EmbedBuilder().setTitle('Terms accepted').setColor(COLORS.join).setDescription(`${user.username} accepted the Terms of Service and Privacy Policy. The bot is unlocked: run \`/setup full\`, or set things up in the control panel.`)], components: [] }).catch(() => {});
-  await logEvent(guild, { title: 'Terms of Service and Privacy Policy accepted', color: COLORS.join, description: `By ${user.username} (${user.id}), in the ${via === 'panel' ? 'control panel' : 'server'}. Everything can be set up now.` });
+  await prompt?.edit({ embeds: [new EmbedBuilder().setTitle('Terms accepted').setColor(COLORS.join).setDescription(`${user.username} accepted the Terms of Service and Privacy Policy. ${next}`)], components: [] }).catch(() => {});
+  await logEvent(guild, { title: 'Terms of Service and Privacy Policy accepted', color: COLORS.join, description: `By ${user.username} (${user.id}), in the ${via === 'panel' ? 'control panel' : 'server'}. ${older ? 'Nothing else changes.' : 'Everything can be set up now.'}` });
   return true;
+}
+
+// ---------------------------------------------------------------------------
+//   Servers that added the bot before the terms: told, reminded, then locked
+// ---------------------------------------------------------------------------
+
+const when = (ms) => `<t:${Math.floor(ms / 1000)}:F> (<t:${Math.floor(ms / 1000)}:R>)`;
+
+function graceMessage(guild, stage, graceUntil) {
+  const url = termsUrl(guild.id);
+  const text = {
+    notice:
+      `DaemonBot now asks every server to accept its Terms of Service and Privacy Policy, including servers like ${guild.name} that added it before they were introduced. ` +
+      `Someone with Manage Server can read and accept them in the control panel by **${when(graceUntil)}**. Nothing changes until then.\n\n` +
+      "If they haven't been accepted by then, the bot's commands and the control panel lock until they are. Declining either one makes the bot leave the server.",
+    reminder: `A reminder: ${guild.name} has until **${when(graceUntil)}** to accept DaemonBot's Terms of Service and Privacy Policy in the control panel. After that, the bot's commands and the control panel lock until someone does.`,
+    locked: `${guild.name} didn't accept DaemonBot's Terms of Service and Privacy Policy in time, so the bot's commands and the control panel are locked. Everything else keeps running. Someone with Manage Server can read and accept them in the control panel to unlock it.`,
+  }[stage];
+  return {
+    embeds: [
+      new EmbedBuilder()
+        .setTitle(stage === 'locked' ? 'DaemonBot is locked until the terms are accepted' : 'Please accept the Terms of Service and Privacy Policy')
+        .setColor(stage === 'locked' ? COLORS.leave : COLORS.info)
+        .setDescription(text + (url ? '' : "\n\nOpen the control panel and pick this server; you'll land on them.")),
+    ],
+    components: url ? [new ActionRowBuilder().addComponents(new ButtonBuilder().setLabel('Read and accept').setEmoji('📜').setStyle(ButtonStyle.Link).setURL(url))] : [],
+  };
+}
+
+/** Posts a grace period message in the log channel, or where the bot can talk, or to the owner. Returns where it went. */
+async function postGraceMessage(guild, message) {
+  const log = guild.channels.cache.get(guildConfig.get(guild.id, {}).logChannelId);
+  const canPost = log?.permissionsFor(guild.members.me)?.has([P.ViewChannel, P.SendMessages, P.EmbedLinks]);
+  for (const channel of [canPost ? log : null, arrivalChannel(guild)]) {
+    const sent = await channel?.send(message).catch(() => null);
+    if (sent) return { promptChannelId: channel.id, promptMessageId: sent.id };
+  }
+  const owner = await guild.fetchOwner().catch(() => null);
+  await owner?.send(message).catch(() => {});
+  return { promptChannelId: null, promptMessageId: null, ownerMessaged: true };
+}
+
+/**
+ * One step of an older server's grace period, run at start-up and every hour: tells it (which starts the
+ * GRACE_DAYS), reminds it REMIND_BEFORE_MS before the end, and says so when it locks. Each happens once.
+ */
+async function checkGrace(guild) {
+  if (!joinedBefore(guild)) return;
+  const terms = termsOf(guild.id) ?? {};
+  if (terms.acceptedAt) return;
+  const now = Date.now();
+  let stage;
+  let next;
+  if (!terms.graceUntil) [stage, next] = ['notice', { graceUntil: now + GRACE_DAYS * DAY, noticeAt: now }];
+  else if (now < terms.graceUntil && terms.graceUntil - now <= REMIND_BEFORE_MS && !terms.remindedAt) [stage, next] = ['reminder', { remindedAt: now }];
+  else if (now >= terms.graceUntil && !terms.lockedAt) [stage, next] = ['locked', { lockedAt: now }];
+  else return;
+  // Saved before posting, so a message that can't be delivered isn't retried every hour.
+  const graceUntil = next.graceUntil ?? terms.graceUntil;
+  saveTerms(guild.id, { ...terms, ...next });
+  const where = await postGraceMessage(guild, graceMessage(guild, stage, graceUntil));
+  saveTerms(guild.id, { ...termsOf(guild.id), ...where });
 }
 
 /** Someone declined: says why, then leaves the server. */
@@ -168,13 +254,19 @@ export async function handleWelcome(interaction) {
 
 export function registerTerms(client) {
   client.on(Events.GuildCreate, (guild) => {
-    if (client.isReady() && termsLocked(guild)) welcome(guild).catch((err) => console.error(`Welcome (${guild.id}):`, err.message));
+    if (client.isReady() && !joinedBefore(guild) && termsLocked(guild)) welcome(guild).catch((err) => console.error(`Welcome (${guild.id}):`, err.message));
   });
-  // Servers that added the bot while it was offline, or before this ran, get their welcome now.
+  const graceTick = async () => {
+    for (const guild of client.guilds.cache.values()) await checkGrace(guild).catch((err) => console.error(`Terms grace period (${guild.id}):`, err.message));
+  };
+  // Servers that added the bot while it was offline, or before this ran, get their welcome now; older ones
+  // start (or carry on with) their grace period.
   client.once(Events.ClientReady, async () => {
     for (const guild of client.guilds.cache.values()) {
       const terms = termsOf(guild.id);
-      if (termsLocked(guild) && !terms?.welcomeMessageId && !terms?.promptMessageId && !terms?.ownerMessaged) await welcome(guild).catch(() => {});
+      if (!joinedBefore(guild) && termsLocked(guild) && !terms?.welcomeMessageId && !terms?.promptMessageId && !terms?.ownerMessaged) await welcome(guild).catch(() => {});
     }
+    await graceTick();
+    setInterval(graceTick, 60 * 60_000).unref();
   });
 }

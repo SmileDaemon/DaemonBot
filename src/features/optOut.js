@@ -2,6 +2,7 @@ import { activityStats, connectionStats, optOuts, voiceStats } from '../utils/st
 import { forgetActivity } from './activityTracker.js';
 import { forgetConnections } from './connectionTracker.js';
 import { forgetGames } from './gameTracker.js';
+import { forgetImported } from './levelImport.js';
 import { forgetLevels } from './levels.js';
 import { forgetVoice } from './voiceTracker.js';
 
@@ -21,6 +22,7 @@ export function optOut(guild, userId) {
   forgetActivity(guild.id, userId);
   forgetConnections(guild, userId);
   forgetLevels(guild.id, userId);
+  forgetImported(guild.id, userId);
   forgetGames(guild.id, userId);
 
   // Their own records in this server

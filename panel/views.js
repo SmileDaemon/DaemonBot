@@ -13,6 +13,22 @@ function offlineBanner(bot) {
   return `<div class="banner warn">The bot is offline${bot?.lastSeen ? ` (last seen ${esc(ago(bot.lastSeen))})` : ''}. What you see is from then, and changes are applied when it's back.</div>`;
 }
 
+/**
+ * Whether the server still has to accept the terms: it's locked now, or it's an older server that has to
+ * accept by the end of its grace period (`required` while still `accepted`). Older bots don't send `required`.
+ */
+const termsDue = (terms) => terms?.accepted === false || terms?.required === true;
+
+/** An older server in its grace period: everything works until `graceUntil`, then it locks like a new one. */
+function termsBanner(guild) {
+  const t = guild.settings?.terms;
+  if (!t?.required || t.accepted === false || !t.graceUntil) return '';
+  return `<div class="banner warn">Accept the Terms of Service and Privacy Policy by ${esc(dateTime(t.graceUntil))} (${esc(ago(t.graceUntil))}). After that, the bot's commands and this panel lock until someone does. <a href="#/g/${esc(guild.id)}/terms">Read and accept them</a></div>`;
+}
+
+/** The notices at the top of a server's pages. */
+const notices = (guild) => offlineBanner(guild.bot) + termsBanner(guild);
+
 const option = (value, label, selected) => `<option value="${esc(value)}"${selected ? ' selected' : ''}>${esc(label)}</option>`;
 
 function channelOptions(guild, selected, none = 'Off') {
@@ -135,10 +151,13 @@ export async function terms(main, ctx) {
   const { guildId } = ctx;
   main.innerHTML = loading;
   const guild = await api(`/api/guilds/${guildId}`);
-  if (guild.settings.terms?.accepted !== false) {
-    main.innerHTML = `<div class="card"><h2>Terms accepted</h2><p>This server has accepted the Terms of Service and Privacy Policy${guild.settings.terms?.by ? ` (${esc(guild.settings.terms.by.username)}, ${esc(dateTime(guild.settings.terms.acceptedAt))})` : ''}.</p><a class="button" href="#/g/${esc(guildId)}/overview">Go to the server</a></div>`;
+  const t = guild.settings.terms;
+  if (!termsDue(t)) {
+    main.innerHTML = `<div class="card"><h2>Terms accepted</h2><p>This server has accepted the Terms of Service and Privacy Policy${t?.by ? ` (${esc(t.by.username)}, ${esc(dateTime(t.acceptedAt))})` : ''}.</p><a class="button" href="#/g/${esc(guildId)}/overview">Go to the server</a></div>`;
     return;
   }
+  // An older server still works while it decides; a new one (or an older one past its grace period) is locked.
+  const grace = t.accepted !== false;
   const texts = await Promise.all(DOCUMENTS.map((d) => legalText(d.page)));
   let step = 0;
 
@@ -146,7 +165,12 @@ export async function terms(main, ctx) {
     const doc = DOCUMENTS[step];
     main.innerHTML = `${offlineBanner(guild.bot)}
       <div class="card terms-card">
-        <h2>🔒 Before ${esc(guild.name)} can use DaemonBot</h2>
+        <h2>${grace ? `DaemonBot's terms for ${esc(guild.name)}` : `🔒 Before ${esc(guild.name)} can use DaemonBot`}</h2>
+        ${grace
+          ? `<p>DaemonBot now asks every server to accept its Terms of Service and Privacy Policy, including servers it joined before. ${t.graceUntil
+            ? `Everything keeps working until <b>${esc(dateTime(t.graceUntil))}</b> (${esc(ago(t.graceUntil))}); after that the bot's commands and this panel lock until someone accepts.`
+            : "Everything keeps working for now, and the bot gives this server 14 days' notice before its commands and this panel lock."}</p>`
+          : ''}
         <p>Read the ${step === 0 ? 'Terms of Service, then the Privacy Policy' : 'Privacy Policy'} and agree to ${step === 0 ? 'each' : 'it'}. Declining either one makes the bot leave the server; you can add it again any time.</p>
         <ol class="terms-steps">${DOCUMENTS.map((d, i) => `<li class="${i < step ? 'done' : i === step ? 'active' : ''}">${i < step ? '✓ ' : ''}${d.title}</li>`).join('')}</ol>
         <div class="legal-box legal" id="legalbox" tabindex="0" aria-label="${doc.title}">${texts[step]}</div>
@@ -210,7 +234,7 @@ export async function overview(main, { guildId }) {
 
   const kpi = (label, value, note = '') => `<div class="card kpi"><div class="value">${esc(value)}</div><div class="label">${esc(label)}${note ? ` · ${esc(note)}` : ''}</div></div>`;
 
-  main.innerHTML = `${offlineBanner(guild.bot)}
+  main.innerHTML = `${notices(guild)}
     <div class="grid kpis">
       ${kpi('Members', num(guild.memberCount))}
       ${kpi('Messages today', num(byDay.messages?.[today] ?? 0))}
@@ -248,7 +272,7 @@ export async function analytics(main, { guildId, query }) {
     .map(([d, label]) => `<a class="button${d === range ? ' primary' : ''}" href="#/g/${esc(guildId)}/analytics?days=${d}">${label}</a>`)
     .join('');
 
-  main.innerHTML = `${offlineBanner(guild.bot)}
+  main.innerHTML = `${notices(guild)}
     <div class="row" style="margin-bottom:16px">${rangeLinks}</div>
     ${rolled ? '<p class="muted small">Stats older than about 90 days are kept as weekly totals, and older than about 400 days as monthly ones. Those show as wider bars giving the average per day, so they line up with the daily ones.</p>' : ''}
     <div class="grid">
@@ -378,7 +402,7 @@ function membersSection(guild, query) {
 export async function activity(main, { guildId, query }) {
   main.innerHTML = loading;
   const guild = await api(`/api/guilds/${guildId}`);
-  main.innerHTML = `${offlineBanner(guild.bot)}<div class="grid">${membersSection(guild, query)}${voiceSection(guild)}${gamesSection(guild)}</div>`;
+  main.innerHTML = `${notices(guild)}<div class="grid">${membersSection(guild, query)}${voiceSection(guild)}${gamesSection(guild)}</div>`;
   main.querySelector('#membersearch')?.addEventListener('submit', (e) => {
     e.preventDefault();
     const value = e.target.elements.member.value.trim();
@@ -475,13 +499,13 @@ export async function connections(main, { guildId, query }) {
   // A search only ever looks at this server; the worker checks the viewer may see it.
   const guild = await api(`/api/guilds/${guildId}`);
   if (guild.statsAccess === false) {
-    main.innerHTML = `${offlineBanner(guild.bot)}<div class="empty">Activity and connection data for this server isn't available here. The bot's owner can allow it.</div>`;
+    main.innerHTML = `${notices(guild)}<div class="empty">Activity and connection data for this server isn't available here. The bot's owner can allow it.</div>`;
     return;
   }
   const found = q ? await api(`/api/guilds/${guildId}/connections?q=${encodeURIComponent(q)}`) : null;
   const c = found ?? guild.connections ?? { pairs: [], members: [], groups: [] };
   const off = trackerOff(guild, 'connectionTracking', 'Connection tracking');
-  main.innerHTML = `${offlineBanner(guild.bot)}${off && guild.connections?.pairs?.length ? `<div class="banner warn">${esc(off)} What was recorded so far is still shown.</div>` : ''}
+  main.innerHTML = `${notices(guild)}${off && guild.connections?.pairs?.length ? `<div class="banner warn">${esc(off)} What was recorded so far is still shown.</div>` : ''}
     <p class="muted small">Scores: a reply is 3 points, a mention 2, a reaction 1, a back-and-forth chat 1, and every 10 minutes together in voice or the same game 1. Only counts are kept, never message text.</p>
     ${searchForm(`#/g/${guildId}/connections`, q, 'Find a member by name or user ID…')}
     ${q ? `<p class="muted small">Groups, pairs and connections involving "${esc(q)}" in this server.</p>` : ''}
@@ -543,7 +567,7 @@ function wireStatChannels(main, guild, rerender) {
 export async function serverstats(main, ctx) {
   main.innerHTML = loading;
   const guild = await api(`/api/guilds/${ctx.guildId}`);
-  main.innerHTML = `${offlineBanner(guild.bot)}${statChannelsCard(guild)}`;
+  main.innerHTML = `${notices(guild)}${statChannelsCard(guild)}`;
   wireStatChannels(main, guild, () => serverstats(main, ctx));
 }
 
@@ -614,8 +638,136 @@ function levelsCard(guild) {
       ${levelFields(guild, lc)}
       <p class="small" style="margin:14px 0"><b>Reward roles:</b> ${rewards.length ? rewards.map(([level, id]) => `level ${esc(level)} → ${esc(role(id) ? `@${role(id).name}` : 'a deleted role')}`).join(' · ') : 'none'}.
         <span class="muted">Add or remove them with <code>/levels reward</code> in Discord, which also gives the role to members already past that level.</span></p>
+      ${claimFields(guild)}
       <button class="primary" type="submit">Save</button>
     </form>`;
+}
+
+// How XP brought over from elsewhere (a spreadsheet import or a member's /claim-level) is combined with
+// what a member has here. The bot sends these labels; these are for a snapshot from before it did.
+const MERGE_LABELS = { replace: 'Replace what they have', higher: 'Keep the higher of the two', add: 'Add them together' };
+const BASIS_LABELS = { level: 'Keep their level', xp: 'Keep their total XP' };
+
+/** "A", "A and B", "A, B and C". */
+const listOf = (names) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
+
+/** Members bringing their level over from another bot with /claim-level (part of the Levels form). */
+function claimFields(guild) {
+  const lc = guild.settings.levelConfig;
+  if (!lc.claim) return '';
+  const modes = guild.settings.levelImport?.modes ?? MERGE_LABELS;
+  const sources = lc.claimSources ?? [];
+  const ready = sources.filter((s) => s.ready).map((s) => s.name);
+  const missing = sources.filter((s) => !s.ready).map((s) => s.name);
+  return `<h3>Levels from other bots</h3>
+    <label class="switch top"><input type="checkbox" name="claimOn"${lc.claim.enabled ? ' checked' : ''}> <span>Let members bring their level over from another bot (<code>/claim-level</code>, once each)</span></label>
+    <label class="field"><span>A claimed level</span><select name="claimMode">${Object.entries(modes).map(([key, label]) => option(key, label, key === lc.claim.mode)).join('')}</select></label>
+    <p class="muted small">${ready.length ? `Members can claim from ${esc(listOf(ready))}.` : 'No other bot can be claimed from yet.'}${missing.length
+      ? ` ${esc(listOf(missing))} ${missing.length === 1 ? "isn't" : "aren't"} available: the bot's operator hasn't added the API key ${missing.length === 1 ? 'it needs' : 'they need'}.`
+      : ''}</p>`;
+}
+
+const readClaimFields = (f) => (f.claimOn ? { claim: { enabled: f.claimOn.checked, mode: f.claimMode.value } } : {});
+
+// The worker takes a level import of up to this many bytes: the payload as JSON, in UTF-8, measured the same
+// way as LARGE_PAYLOADS in worker/src/index.js. Enough for 50,000 rows of id, XP and level.
+const MAX_IMPORT_BYTES = 1_800_000;
+const megabytes = (bytes) => `${(bytes / 1_000_000).toFixed(bytes < 10_000_000 ? 2 : 1)} MB`;
+// Which basis was picked for each server's preview: a file with only XP, or only levels, makes the bot use the other.
+const pickedBasis = new Map();
+
+function importPreview(guild, li, modes, bases) {
+  const p = li.preview;
+  const rewards = Object.keys(guild.settings.levelConfig.rewards ?? {}).length > 0;
+  const picked = pickedBasis.get(guild.id);
+  const skipped = [
+    [p.unchanged, 'unchanged'],
+    [p.optedOut, 'opted out (skipped)'],
+    [p.notInServer, 'not in the server (skipped)'],
+    [p.bots, 'bots (skipped)'],
+    [p.invalid, "rows the bot couldn't read"],
+    [p.duplicates, 'listed more than once (the last row counts)'],
+  ].filter(([n]) => n);
+  return `<div class="import-preview">
+      <h3>Preview</h3>
+      <p class="small">By ${esc(p.by)} ${esc(ago(p.at))}: ${esc(modes[p.mode]?.toLowerCase() ?? p.mode)}, ${esc(bases[p.basis]?.toLowerCase() ?? p.basis)}. Nothing has changed yet, and the preview expires ${esc(ago(p.expiresAt))}.</p>
+      ${picked && picked !== p.basis ? `<p class="small">The file has only ${p.basis === 'xp' ? 'XP, so their total XP is kept' : 'levels, so their level is kept'}.</p>` : ''}
+      ${p.membersChecked === false ? `<div class="banner warn">The bot couldn't list this server's members, so no one was skipped as not in the server.</div>` : ''}
+      <p><b>${num(p.changes)}</b> of the <b>${num(p.rows)}</b> members in the file would change.</p>
+      ${skipped.length ? `<p class="muted small">${skipped.map(([n, label]) => `${num(n)} ${label}`).join(' · ')}</p>` : ''}
+      ${p.top?.length
+        ? `<p class="muted small" style="margin-bottom:4px">Highest after the import:</p>
+          <div class="table-wrap"><table><thead><tr><th>Member</th><th class="num">Level</th><th class="num">XP</th></tr></thead><tbody>${p.top
+            .map((m) => `<tr><td>${esc(m.username)}</td><td class="num">${num(m.levelBefore)} → ${num(m.levelAfter)}</td><td class="num">${num(m.before)} → ${num(m.after)}</td></tr>`)
+            .join('')}</tbody></table></div>`
+        : ''}
+      ${rewards ? `<label class="switch" style="margin:12px 0 0"><input type="checkbox" id="giveroles"> Give reward roles for the new levels</label>` : ''}
+      <div class="row" style="margin-top:12px"><button class="primary" data-import="apply"${p.changes ? '' : ' disabled'}>Apply import</button><button data-import="cancel">Cancel</button></div>
+      <p class="muted small">Applying works it out again against everyone's XP at that moment.${rewards ? ' Reward roles are given in the background and stay even if the import is undone.' : ''}</p>
+    </div>`;
+}
+
+/** Levels from another bot's spreadsheet export: preview, then apply or cancel; the latest import can be undone. */
+function levelImportCard(guild) {
+  const li = guild.settings.levelImport;
+  if (!guild.features.levels || !li) return '';
+  const modes = li.modes ?? MERGE_LABELS;
+  const bases = li.bases ?? BASIS_LABELS;
+  const p = li.preview;
+  const basis = (p && pickedBasis.get(guild.id)) || p?.basis || 'level';
+  const last = li.last;
+  return `<div class="card" id="levelimport">
+      <h2>Import levels</h2>
+      <p class="muted small">Bring members' levels over from another bot's spreadsheet export. You see a preview first; nothing changes until you apply it.</p>
+      <form id="importform">
+        <label class="field"><span>Spreadsheet (CSV)</span><input type="file" name="file" accept=".csv,.tsv,.txt,text/csv,text/plain">
+          <span class="muted small">Separated by commas, semicolons or tabs, up to 50,000 rows. With a header row the columns can be in any order: <code>id</code> (or <code>user_id</code>), <code>xp</code> (or <code>exp</code>, <code>score</code>, <code>points</code>) and <code>level</code>. Without one, each row is the user ID, then XP, then optionally the level. Opted-out members, bots and people who aren't in the server are skipped.</span></label>
+        <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px">
+          <label class="field" style="margin:0"><span>From the file</span><select name="basis">${Object.entries(bases).map(([key, label]) => option(key, label, key === basis)).join('')}</select></label>
+          <label class="field" style="margin:0"><span>Combined with their level here</span><select name="mode">${Object.entries(modes).map(([key, label]) => option(key, label, key === (p?.mode ?? 'higher'))).join('')}</select></label>
+        </div>
+        <div class="row" style="margin-top:14px"><button class="primary" type="submit">Preview</button>${p ? '<span class="muted small">Previewing another file replaces the preview below.</span>' : ''}</div>
+      </form>
+      ${p ? importPreview(guild, li, modes, bases) : ''}
+      ${last
+        ? `<div class="import-last">
+            <h3>Last import</h3>
+            <p class="small">${esc(dateTime(last.at))} by ${esc(last.by)}: ${num(last.count)} member${last.count === 1 ? '' : 's'} (${esc(modes[last.mode]?.toLowerCase() ?? last.mode)}, ${esc(bases[last.basis]?.toLowerCase() ?? last.basis)}).</p>
+            <button class="danger" data-import="undo">Undo last import</button>
+            <p class="muted small">Each member loses only what the import gave them and keeps any XP earned since. Reward roles already given stay.</p>
+          </div>`
+        : ''}
+    </div>`;
+}
+
+function wireLevelImport(main, guild, rerender) {
+  const card = main.querySelector('#levelimport');
+  if (!card) return;
+  card.querySelector('#importform').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.target.elements;
+    const file = f.file.files[0];
+    if (!file) return toast('Choose the spreadsheet (CSV) file first.', true);
+    // The bot skips blank lines and spaces around each line, so they're left out to keep the upload small.
+    const text = (await file.text()).split(/\r?\n/).map((line) => line.trim()).filter(Boolean).join('\n');
+    if (!text) return toast('That file is empty.', true);
+    const payload = { text, basis: f.basis.value, mode: f.mode.value };
+    // Bytes, as the worker counts them: names in other alphabets or with emoji take two to four bytes a letter.
+    const size = new TextEncoder().encode(JSON.stringify(payload)).length;
+    if (size > MAX_IMPORT_BYTES) {
+      return toast(`That file is too large to send in one go (${megabytes(size)}; the most is ${megabytes(MAX_IMPORT_BYTES)}). Split it into smaller files and import them one at a time.`, true);
+    }
+    pickedBasis.set(guild.id, payload.basis);
+    act(e.submitter, guild.id, 'levelimport.preview', payload, rerender);
+  });
+  card.addEventListener('click', (e) => {
+    const button = e.target.closest('[data-import]');
+    if (!button) return;
+    const what = button.dataset.import;
+    const last = guild.settings.levelImport.last;
+    if (what === 'undo' && !confirm(`Undo the import from ${dateTime(last.at)}? ${num(last.count)} member${last.count === 1 ? '' : 's'} lose what it gave them and keep any XP earned since. Reward roles already given stay.`)) return;
+    act(button, guild.id, `levelimport.${what}`, what === 'apply' ? { giveRoles: Boolean(card.querySelector('#giveroles')?.checked) } : {}, rerender);
+  });
 }
 
 export async function settings(main, ctx) {
@@ -630,7 +782,7 @@ export async function settings(main, ctx) {
   const tracker = (key, label) =>
     `<label class="switch"><input type="checkbox" name="${key}"${s[key] ? ' checked' : ''}${owner ? '' : ' disabled'}> ${label}${offNote(key)}</label>`;
 
-  main.innerHTML = `${offlineBanner(guild.bot)}
+  main.innerHTML = `${notices(guild)}
     <div class="grid">
       <form class="card" id="general">
         <h2>General</h2>
@@ -654,6 +806,7 @@ export async function settings(main, ctx) {
         <button class="primary" type="submit">${t ? 'Save' : 'Create the ticket section'}</button>
       </form>
       ${levelsCard(guild)}
+      ${levelImportCard(guild)}
       ${tempVoiceCard(guild)}
     </div>`;
 
@@ -686,9 +839,10 @@ export async function settings(main, ctx) {
 
   main.querySelector('#levels')?.addEventListener('submit', (e) => {
     e.preventDefault();
-    act(e.submitter, guildId, 'levels.update', readLevelFields(e.target.elements), () => settings(main, ctx));
+    act(e.submitter, guildId, 'levels.update', { ...readLevelFields(e.target.elements), ...readClaimFields(e.target.elements) }, () => settings(main, ctx));
   });
 
+  wireLevelImport(main, guild, () => settings(main, ctx));
 }
 
 // ---------------------------------------------------------------------------
@@ -791,7 +945,7 @@ export async function setup(main, ctx) {
   const guild = await api(`/api/guilds/${guildId}`);
   const done = guild.settings.fullSetup;
   const rerender = () => setup(main, ctx);
-  main.innerHTML = `${offlineBanner(guild.bot)}<div class="stack">
+  main.innerHTML = `${notices(guild)}<div class="stack">
     ${done
       ? `<div class="card"><h2>Full setup</h2>
           <p>🔒 Full setup ran ${esc(dateTime(done.at))}${done.by ? ` by ${esc(done.by.username)}` : ''}, ${done.via === 'panel' ? 'from the control panel' : 'with <code>/setup full</code> in Discord'}. It's locked for this server, so it can't run again.</p>
@@ -902,10 +1056,10 @@ export async function security(main, ctx) {
   const s = guild.settings.security;
   const rerender = () => security(main, ctx);
   if (!guild.features.security || !s) {
-    main.innerHTML = `${offlineBanner(guild.bot)}<div class="card"><h2>Raid protection</h2><p class="muted">Turned off in the bot's .env.</p></div>`;
+    main.innerHTML = `${notices(guild)}<div class="card"><h2>Raid protection</h2><p class="muted">Turned off in the bot's .env.</p></div>`;
     return;
   }
-  main.innerHTML = `${offlineBanner(guild.bot)}
+  main.innerHTML = `${notices(guild)}
     ${s.roleTop ? '' : `<div class="banner warn">The bot's role (<b>@${esc(s.botRole)}</b>) isn't at the top. ${ROLE_HINT_HTML}</div>`}
     ${s.hasLogChannel ? '' : '<div class="banner warn">There\'s no log channel, so raid alerts and the cleanup offer have nowhere to go. Set one in Settings.</div>'}
     <div class="stack">
@@ -986,7 +1140,7 @@ export async function moderation(main, ctx) {
     .map(([k, label]) => `<a class="button${k === filter ? ' primary' : ''}" href="#/g/${esc(guildId)}/moderation?tickets=${k}">${esc(label)}</a>`)
     .join('');
 
-  main.innerHTML = `${offlineBanner(guild.bot)}
+  main.innerHTML = `${notices(guild)}
     <div class="stack">
       <div class="card"><h2>Warnings</h2>
         ${guild.warnings.length
@@ -1074,13 +1228,13 @@ export async function music(main, ctx) {
     return;
   }
   if (!m?.current) {
-    main.innerHTML = `${offlineBanner(guild.bot)}<div class="card" id="music"><div class="empty">Nothing is playing. Start something with <code>/play</code> in Discord.</div></div>`;
+    main.innerHTML = `${notices(guild)}<div class="card" id="music"><div class="empty">Nothing is playing. Start something with <code>/play</code> in Discord.</div></div>`;
     return;
   }
 
   const position = m.paused ? m.position : m.position + (Date.now() - m.at);
   const pct = m.current.duration ? Math.min(100, (position / m.current.duration) * 100) : 100;
-  main.innerHTML = `${offlineBanner(guild.bot)}
+  main.innerHTML = `${notices(guild)}
     <div class="stack" id="music">
       <div class="card"><div class="now">
         ${m.current.artwork ? `<img src="${esc(m.current.artwork)}" alt="">` : '<img alt="">'}

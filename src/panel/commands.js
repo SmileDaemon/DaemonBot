@@ -4,12 +4,13 @@ import { PermissionFlagsBits } from 'discord.js';
 import { latestBackup, restoreBackup, takeBackup } from '../features/backups.js';
 import { fullReset, runFullSetup, setUpTickets } from '../features/fullSetup.js';
 import { endGuildSessions } from '../features/gameTracker.js';
-import { saveLevelSettings } from '../features/levels.js';
+import { applyImport, cancelImport, previewImport, undoImport } from '../features/levelImport.js';
+import { levelSettings, MERGE_MODES, saveLevelSettings } from '../features/levels.js';
 import { optIn, optOut } from '../features/optOut.js';
 import { botRoleIsTop, endLockdown, MODULES, ROLE_HINT, saveSecuritySettings, startLockdown } from '../features/security.js';
 import { MAX_NAME, MAX_STATS, saveStatChannels, STAT_TYPES, statTypeOffered } from '../features/statChannels.js';
 import { BOT_NEEDS as TEMP_VOICE_NEEDS, removeTempVoice, setupTempVoice } from '../features/tempVoice.js';
-import { acceptTerms, declineTerms, LOCKED_MESSAGE, termsLocked } from '../features/terms.js';
+import { acceptTerms, declineTerms, LOCKED_MESSAGE, termsAccepted, termsLocked } from '../features/terms.js';
 import { transcriptFile, transcriptOf } from '../features/transcripts.js';
 import { changeStaffRole, parseTicketTypes } from '../features/tickets.js';
 import { endGuildVoice } from '../features/voiceTracker.js';
@@ -101,8 +102,19 @@ function levelPlan(guild, l) {
     if (xp.messageMin > xp.messageMax) refuse("The least XP per message can't be more than the most.");
     out.xp = xp;
   }
+  if ('claim' in l) {
+    const claim = { ...levelSettings(guild.id).claim };
+    if ('enabled' in (l.claim ?? {})) claim.enabled = Boolean(l.claim.enabled);
+    if ('mode' in (l.claim ?? {})) {
+      if (!Object.hasOwn(MERGE_MODES, l.claim.mode)) refuse('Pick how a claimed level is combined with the one here.');
+      claim.mode = l.claim.mode;
+    }
+    out.claim = claim;
+  }
   return out;
 }
+
+const levelsOn = () => process.env.ENABLE_LEVELS === 'true' || refuse("Levels are turned off in the bot's .env.");
 
 /** Stats to add in a full setup, checked. */
 function statsPlan(guild, s) {
@@ -242,6 +254,27 @@ const HANDLERS = {
     return 'Level settings saved.';
   },
 
+  // Levels from another bot's spreadsheet export: preview (changes nothing), then apply or cancel; undo the latest.
+  async 'levelimport.preview'(guild, payload, user) {
+    levelsOn();
+    return previewImport(guild, user, payload);
+  },
+  async 'levelimport.apply'(guild, { giveRoles }, user) {
+    levelsOn();
+    const message = await applyImport(guild, user, { giveRoles: Boolean(giveRoles) });
+    await logPanelChange(guild, user, 'Levels imported from a spreadsheet', [{ name: 'Result', value: message.slice(0, 1024) }]);
+    return message;
+  },
+  async 'levelimport.cancel'(guild) {
+    return cancelImport(guild);
+  },
+  async 'levelimport.undo'(guild, _payload, user) {
+    levelsOn();
+    const message = undoImport(guild);
+    await logPanelChange(guild, user, 'Level import undone', [{ name: 'Result', value: message.slice(0, 1024) }]);
+    return message;
+  },
+
   // Every part at once, as chosen in the panel. Runs once per server; after that it's locked until setup.reset.
   async 'setup.full'(guild, payload, user) {
     const log = payload.log ?? { mode: 'auto' };
@@ -302,7 +335,7 @@ const HANDLERS = {
     return changed ? 'Thanks! The bot is unlocked for this server, and everything can be set up now.' : 'This server had already accepted them.';
   },
   async 'terms.decline'(guild, { which }, user) {
-    if (!termsLocked(guild)) refuse('This server already accepted the terms. To remove the bot, kick it in Discord.');
+    if (termsAccepted(guild.id)) refuse('This server already accepted the terms. To remove the bot, kick it in Discord.');
     await declineTerms(guild, await panelAuthor(guild, user), which === 'privacy' ? 'privacy' : 'tos');
     return 'Declined. DaemonBot is leaving the server.';
   },
@@ -424,6 +457,19 @@ const HANDLERS = {
 
 export const PANEL_COMMANDS = Object.keys(HANDLERS);
 
+/**
+ * The panel checks who may manage a server when they sign in, and a sign-in lasts a week, so each change is
+ * checked again here: the server's owner, or a member with Manage Server (Administrator includes it). The
+ * bot's owners (OWNER_IDS in the worker) may manage any server, as in the panel.
+ */
+async function mayManage(guild, user) {
+  if (user?.owner) return true;
+  if (!user?.id) return false;
+  if (guild.ownerId === user.id) return true;
+  const member = await guild.members.fetch(user.id).catch(() => null);
+  return Boolean(member?.permissions.has(PermissionFlagsBits.ManageGuild));
+}
+
 /** Applies one change from the panel. Returns { id, ok, message } for the worker. */
 export async function runPanelCommand(client, command) {
   const handler = HANDLERS[command.type];
@@ -433,6 +479,7 @@ export async function runPanelCommand(client, command) {
     if (command.guildId) {
       guild = client.guilds.cache.get(command.guildId);
       if (!guild) refuse("I'm not in that server anymore.");
+      if (!(await mayManage(guild, command.user))) refuse('You need Manage Server in that server to change it. Sign in to the panel again if you have it now.');
     }
     if (guild && termsLocked(guild) && !command.type.startsWith('terms.')) refuse(LOCKED_MESSAGE);
     const message = await handler(guild, command.payload ?? {}, command.user, client);

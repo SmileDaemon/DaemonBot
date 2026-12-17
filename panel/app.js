@@ -101,6 +101,8 @@ async function render() {
     const tabs = guild.termsAccepted === false
       ? [['terms', '🔒 Terms']]
       : TABS.filter(([t]) => !['activity', 'connections'].includes(t) || guild.statsAccess !== false);
+    // The terms page can always be opened (an older server's grace-period notice links to it); it gets a tab only while open.
+    if (parts[2] === 'terms' && !tabs.some(([t]) => t === 'terms')) tabs.push(['terms', 'Terms']);
     const tab = tabs.some(([t]) => t === parts[2]) ? parts[2] : tabs[0][0];
     ctx = { ...ctx, guildId: guild.id };
     view = views[tab];
