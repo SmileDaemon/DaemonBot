@@ -74,9 +74,29 @@ const number = (ticket) => `#${String(ticket.number).padStart(4, '0')}`;
 const channelName = (ticket) =>
   `${ticket.status === 'archived' ? 'closed' : 'ticket'}-${String(ticket.number).padStart(4, '0')}-${ticket.openerName}`.slice(0, 100);
 
-/** Without a staff role, tickets are for admins only. */
+// Two roles: the handling role (staffRoleId) sees, claims and closes open tickets, and the archive role
+// (archiveRoleId) sees closed ones as well as open ones. Null for either means admins only. Servers set up
+// before there was an archive role have no archiveRoleId: their handling role sees the archive, as it did.
+
+/** The role that sees closed tickets, or null for admins only. */
+export const archiveRoleOf = (settings) => (settings && Object.hasOwn(settings, 'archiveRoleId') ? settings.archiveRoleId : settings?.staffRoleId) ?? null;
+/** Who sees closed tickets, in words. */
+export function archiveText(settings) {
+  const id = archiveRoleOf(settings);
+  return `${id ? `<@&${id}>` : 'admins only'}${id && settings && !Object.hasOwn(settings, 'archiveRoleId') ? ' (the handling role)' : ''}`;
+}
+/** Roles that see open tickets: the handling role and the archive role. */
+const openRoles = (settings) => [...new Set([settings?.staffRoleId, archiveRoleOf(settings)].filter(Boolean))];
+/** Roles that see closed tickets. */
+const archiveRoles = (settings) => [archiveRoleOf(settings)].filter(Boolean);
+
+/** Can claim tickets. Without either role, tickets are for admins only. */
 const isStaff = (member, settings) =>
-  member.permissions.has(PermissionFlagsBits.Administrator) || Boolean(settings.staffRoleId && member.roles.cache.has(settings.staffRoleId));
+  member.permissions.has(PermissionFlagsBits.Administrator) || openRoles(settings).some((id) => member.roles.cache.has(id));
+
+/** Can read every closed ticket and export any transcript: the archive role, and admins. */
+export const canSeeArchive = (member, settings) =>
+  member.permissions.has(PermissionFlagsBits.ManageGuild) || Boolean(archiveRoleOf(settings) && member.roles.cache.has(archiveRoleOf(settings)));
 
 /** One ticket type per line, as typed into the setup form. Blank means just the default. */
 export function parseTicketTypes(text) {
@@ -163,8 +183,8 @@ async function refreshMessages(guild, ticket, settings, channel) {
   await channel.messages.edit(ticket.introMessageId, introMessage(ticket, settings)).catch(() => {});
 }
 
-/** The staff role's access, or nothing when tickets are for admins only. */
-const staffOverwrite = (roleId) => (roleId ? [{ id: roleId, type: OverwriteType.Role, allow: TALK }] : []);
+/** The staff roles' access, or nothing when tickets are for admins only. */
+const staffOverwrites = (roleIds) => roleIds.map((id) => ({ id, type: OverwriteType.Role, allow: TALK }));
 const hiddenFromEveryone = (guild) => ({ id: guild.id, type: OverwriteType.Role, deny: [PermissionFlagsBits.ViewChannel] });
 const botOverwrite = (guild) => ({
   id: guild.members.me.id,
@@ -172,11 +192,11 @@ const botOverwrite = (guild) => ({
   allow: [...TALK, PermissionFlagsBits.ManageChannels],
 });
 
-function createCategory(guild, name, staffRoleId) {
+function createCategory(guild, name, roleIds) {
   return guild.channels.create({
     name,
     type: ChannelType.GuildCategory,
-    permissionOverwrites: [hiddenFromEveryone(guild), ...staffOverwrite(staffRoleId), botOverwrite(guild)],
+    permissionOverwrites: [hiddenFromEveryone(guild), ...staffOverwrites(roleIds), botOverwrite(guild)],
     reason: 'Ticket categories',
   });
 }
@@ -186,9 +206,9 @@ const childCount = (guild, categoryId) => guild.channels.cache.filter((c) => c.p
 /** The categories tickets live in, made if they're missing. Servers set up before tickets were channels get them on their next ticket. */
 async function ticketCategories(guild, settings, wanted = {}) {
   const usable = (id) => (guild.channels.cache.get(id)?.type === ChannelType.GuildCategory ? id : null);
-  const categoryId = wanted.categoryId ?? usable(settings.categoryId) ?? (await createCategory(guild, 'Tickets', settings.staffRoleId)).id;
+  const categoryId = wanted.categoryId ?? usable(settings.categoryId) ?? (await createCategory(guild, 'Tickets', openRoles(settings))).id;
   const archiveCategoryId =
-    wanted.archiveCategoryId ?? usable(settings.archiveCategoryId) ?? (await createCategory(guild, 'Archived Tickets', settings.staffRoleId)).id;
+    wanted.archiveCategoryId ?? usable(settings.archiveCategoryId) ?? (await createCategory(guild, 'Archived Tickets', archiveRoles(settings))).id;
   return { categoryId, archiveCategoryId };
 }
 
@@ -203,34 +223,52 @@ async function archiveCategoryFor(guild, settings) {
   saveSettings(guild.id, categories);
   const { archiveCategoryId } = categories;
   if (childCount(guild, archiveCategoryId) < CATEGORY_LIMIT) return archiveCategoryId;
-  const fresh = await createCategory(guild, `Archived Tickets ${(settings.archiveCategories ?? 1) + 1}`, settings.staffRoleId);
+  const fresh = await createCategory(guild, `Archived Tickets ${(settings.archiveCategories ?? 1) + 1}`, archiveRoles(settings));
   saveSettings(guild.id, { archiveCategoryId: fresh.id, archiveCategories: (settings.archiveCategories ?? 1) + 1 });
   return fresh.id;
 }
 
-/** Hands every ticket over to a new staff role, so the old role stops seeing them. */
-export async function changeStaffRole(guild, oldRoleId, newRoleId) {
-  const settings = ticketSettings(guild.id);
-  // The section with the "Create A Ticket" channel is open to everyone; only the archive and the tickets themselves are staff-only.
-  const places = [settings?.archiveCategoryId, ...allTickets(guild.id).map((t) => t.channelId)];
-  if (settings?.categoryId && settings.categoryId !== settings.sectionId) places.push(settings.categoryId);
-  for (const id of new Set(places)) {
-    const channel = guild.channels.cache.get(id);
-    if (!channel?.permissionOverwrites) continue; // gone, or one of the old private threads
-    if (oldRoleId) await channel.permissionOverwrites.delete(oldRoleId, 'Ticket staff role changed').catch(() => {});
-    if (newRoleId) await channel.permissionOverwrites.edit(newRoleId, TALK_EDIT, { reason: 'Ticket staff role changed' });
+/** Moves a channel from one set of staff roles to another: roles only in `from` lose it, roles in `to` get it. Other overwrites stay. */
+async function moveRoles(channel, from, to, reason) {
+  if (!channel?.permissionOverwrites) return; // gone, or one of the old private threads
+  for (const id of from) if (!to.includes(id)) await channel.permissionOverwrites.delete(id, reason).catch(() => {});
+  for (const id of to) {
+    if (from.includes(id) && channel.permissionOverwrites.cache.has(id)) continue;
+    await channel.permissionOverwrites.edit(id, TALK_EDIT, { type: OverwriteType.Role, reason });
   }
 }
+
+/**
+ * Hands the tickets over when the handling or archive role changes, so a role taken off stops seeing them.
+ * `before` and `after` are ticket settings (or just their staffRoleId and archiveRoleId).
+ */
+export async function changeTicketRoles(guild, before, after) {
+  const settings = ticketSettings(guild.id);
+  const reason = 'Ticket roles changed';
+  // The section with the "Create A Ticket" channel is open to everyone; only the archive and the tickets themselves are staff-only.
+  await moveRoles(guild.channels.cache.get(settings?.archiveCategoryId), archiveRoles(before), archiveRoles(after), reason);
+  if (settings?.categoryId && settings.categoryId !== settings.sectionId) {
+    await moveRoles(guild.channels.cache.get(settings.categoryId), openRoles(before), openRoles(after), reason);
+  }
+  for (const ticket of allTickets(guild.id)) {
+    const [from, to] = ticket.status === 'archived' ? [archiveRoles(before), archiveRoles(after)] : [openRoles(before), openRoles(after)];
+    await moveRoles(guild.channels.cache.get(ticket.channelId), from, to, reason);
+  }
+}
+
+const sameRoles = (a, b) => a.length === b.length && a.every((id) => b.includes(id));
 
 /**
  * Makes the "Support Tickets" section, its "Create A Ticket" channel with the dropdown, and the archive,
  * reusing whatever already exists. Run again, it updates the dropdown instead of posting another.
  */
-export async function setupTicketSection(guild, { staffRoleId = null, queueChannelId = null, pingStaff = false, types }) {
+export async function setupTicketSection(guild, { staffRoleId = null, archiveRoleId, queueChannelId = null, pingStaff = false, types }) {
   const saved = ticketSettings(guild.id) ?? {};
   const me = guild.members.me;
   const reason = 'Tickets set up';
-  if ((saved.staffRoleId ?? null) !== staffRoleId && (saved.staffRoleId || staffRoleId)) await changeStaffRole(guild, saved.staffRoleId ?? null, staffRoleId);
+  // archiveRoleId left out: as it was (or, never set, the handling role's).
+  const roles = { staffRoleId, ...(archiveRoleId !== undefined ? { archiveRoleId } : Object.hasOwn(saved, 'archiveRoleId') ? { archiveRoleId: saved.archiveRoleId } : {}) };
+  if (!sameRoles(openRoles(saved), openRoles(roles)) || !sameRoles(archiveRoles(saved), archiveRoles(roles))) await changeTicketRoles(guild, saved, roles);
 
   const existing = (id, type) => (guild.channels.cache.get(id)?.type === type ? guild.channels.cache.get(id) : null);
   const section = existing(saved.sectionId, ChannelType.GuildCategory) ??
@@ -249,9 +287,9 @@ export async function setupTicketSection(guild, { staffRoleId = null, queueChann
       reason,
     });
   }
-  const { archiveCategoryId } = await ticketCategories(guild, { ...saved, staffRoleId }, { categoryId: section.id });
+  const { archiveCategoryId } = await ticketCategories(guild, { ...saved, ...roles }, { categoryId: section.id });
 
-  const settings = { ...saved, sectionId: section.id, categoryId: section.id, archiveCategoryId, channelId: channel.id, staffRoleId, queueChannelId, pingStaff: Boolean(pingStaff && staffRoleId), types };
+  const settings = { ...saved, sectionId: section.id, categoryId: section.id, archiveCategoryId, channelId: channel.id, ...roles, queueChannelId, pingStaff: Boolean(pingStaff && staffRoleId), types };
   const old = saved.channelId === channel.id && saved.panelMessageId ? await channel.messages.fetch(saved.panelMessageId).catch(() => null) : null;
   const panel = old ? await old.edit(panelMessage(settings)) : await channel.send(panelMessage(settings));
   saveSettings(guild.id, { ...settings, panelMessageId: panel.id });
@@ -317,7 +355,7 @@ export async function openTicket(interaction, subject, details, type = null) {
       topic: `Ticket ${number(ticket)}${type ? ` · ${type}` : ''} · ${subject}`.slice(0, 1024),
       permissionOverwrites: [
         hiddenFromEveryone(guild),
-        ...staffOverwrite(settings.staffRoleId),
+        ...staffOverwrites(openRoles(settings)),
         botOverwrite(guild),
         { id: user.id, type: OverwriteType.Member, allow: TALK },
       ],
@@ -370,7 +408,8 @@ export async function claimTicket(interaction, channelId) {
   const ticket = getTicket(guild.id, channelId);
   if (!settings || !ticket) return { error: "I couldn't find that ticket." };
   if (!isStaff(member, settings)) {
-    return { error: settings.staffRoleId ? `Only members with <@&${settings.staffRoleId}> can claim tickets.` : 'Only admins can claim tickets.' };
+    const roles = openRoles(settings);
+    return { error: roles.length ? `Only members with ${roles.map((id) => `<@&${id}>`).join(' or ')} can claim tickets.` : 'Only admins can claim tickets.' };
   }
   if (ticket.status === 'active') return { error: `Already claimed by <@${ticket.claimerId}>.` };
   if (ticket.status === 'archived') return { error: 'That ticket is already closed.' };
@@ -443,6 +482,8 @@ export async function closeTicket(interaction, channelId) {
     } else {
       // Read-only first, so a failure further on can't leave the opener able to post in an archived ticket.
       await makeReadOnly(channel, ticket);
+      // Then only the archive role still sees it: the handling role doesn't, unless it's the same role.
+      await moveRoles(channel, openRoles(settings), archiveRoles(settings), `Ticket closed by ${user.tag}`);
       const parent = await archiveCategoryFor(guild, settings);
       await channel.edit({ name: channelName(ticket), parent, lockPermissions: false, reason: `Ticket closed by ${user.tag}` });
       await refreshMessages(guild, ticket, settings, channel);

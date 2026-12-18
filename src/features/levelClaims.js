@@ -3,7 +3,7 @@ import { COLORS, logEvent } from '../utils/logging.js';
 import { refuse, Refused } from '../utils/refused.js';
 import { ephemeral, notice } from '../utils/replies.js';
 import { isOptedOut } from '../utils/store.js';
-import { levelFromXp, levelSettings, levelsIn, markClaimed, MERGE_MODES, mergeXp, setXp, xpAtLevel } from './levels.js';
+import { levelFromXp, levelSettings, levelsIn, markClaimed, MAX_LEVEL, MAX_XP, MERGE_MODES, mergeXp, setXp, xpAtLevel } from './levels.js';
 
 // /claim-level: a member brings their level over from another level bot, once. They run that bot's rank
 // command where the bot can see it; the reply (sent by the real bot, to that member's command) is the signal.
@@ -62,7 +62,10 @@ async function readAmari(guildId, userId) {
   const { status, body } = await getJson(`https://amaribot.com/api/v1/guild/${guildId}/member/${userId}`, { Authorization: process.env.AMARI_API_KEY });
   if (status === 404) refuse("You're not on Amari's leaderboard for this server.");
   if (!body) refuse("I couldn't reach Amari. Try again later.");
-  return { xp: Number(body.exp), level: Number(body.level), incoming: xpAtLevel(Number(body.level)) };
+  const level = Number(body.level);
+  // Held to this bot's top level, so an odd answer can't make xpAtLevel count for ages.
+  const incoming = Number.isInteger(level) && level >= 0 ? xpAtLevel(Math.min(level, MAX_LEVEL)) : NaN;
+  return { xp: Number(body.exp), level, incoming };
 }
 
 /** Which source to use: the one asked for, or the only one of them in the server. */
@@ -133,7 +136,7 @@ async function finishClaim(message, userId, claim) {
     const { mode } = levelSettings(guild.id).claim;
     const before = levelsIn(guild.id)[userId]?.xp ?? 0;
     const levelBefore = levelFromXp(before).level;
-    const level = await setXp(member, mergeXp(before, found.incoming, mode), null);
+    const level = await setXp(member, Math.min(MAX_XP, mergeXp(before, Math.min(found.incoming, MAX_XP), mode)), null);
     markClaimed(guild.id, userId, { from: claim.source, at: Date.now(), xp: found.xp, level: found.level });
     const there = found.level !== null ? `level ${found.level} (${found.xp.toLocaleString()} XP)` : `${found.xp.toLocaleString()} XP`;
     await reply(`Found ${there} on ${source.name}. Your level here ${level === levelBefore ? `stays at ${level}` : `is now **${level}**`} (${MERGE_MODES[mode].toLowerCase()}).`, 'success');

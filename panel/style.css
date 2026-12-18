@@ -237,8 +237,9 @@ summary::marker { color: var(--muted); }
 .banner.bad { border-color: var(--bad); color: var(--bad); }
 .banner.warn { border-color: var(--warn); color: var(--warn); }
 #toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); display: grid; gap: 8px; z-index: 20; width: min(440px, calc(100vw - 32px)); }
-#toast div { background: var(--bg); color: var(--text); border: 1px solid var(--text); padding: 8px 12px; box-shadow: 0 0 12px rgb(57 255 110 / 25%); }
+#toast div { background: var(--bg); color: var(--text); border: 1px solid var(--text); padding: 8px 12px; box-shadow: 0 0 12px rgb(57 255 110 / 25%); cursor: pointer; overflow-wrap: anywhere; max-height: 45vh; overflow-y: auto; }
 #toast div::before { content: "> "; color: var(--muted); }
+#toast div.stays::after { content: " [click to close]"; color: var(--muted); }
 #toast div.bad { color: var(--bad); border-color: var(--bad); box-shadow: 0 0 12px rgb(255 79 79 / 25%); }
 
 @media (prefers-reduced-motion: reduce) {

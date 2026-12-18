@@ -52,13 +52,19 @@ export const initials = (name) =>
     .slice(0, 3)
     .toUpperCase();
 
+/** Longer than this, a message stays until it's clicked: a setup reply with notes takes longer to read than a toast lasts. */
+const LONG_TOAST = 140;
+
+/** Shows a message at the bottom of the page. Short ones go away on their own; any closes when clicked. */
 export function toast(message, bad = false) {
   const box = document.getElementById('toast');
   const el = document.createElement('div');
   el.textContent = message;
-  if (bad) el.className = 'bad';
+  el.title = 'Click to close';
+  el.className = `${bad ? 'bad' : ''}${message.length > LONG_TOAST ? ' stays' : ''}`.trim();
+  el.addEventListener('click', () => el.remove());
   box.append(el);
-  setTimeout(() => el.remove(), bad ? 7000 : 4000);
+  if (message.length <= LONG_TOAST) setTimeout(() => el.remove(), bad ? 7000 : 4000);
 }
 
 /** Color int from a log entry -> CSS hex. */

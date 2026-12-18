@@ -18,6 +18,9 @@ const UPDATES = [
   { id: 'update-notes', date: '2026-11-03', text: "These notes: when the bot gets new features, they're listed here. Turn them off in the control panel's Settings." },
   { id: 'level-import', date: '2026-12-16', text: "**Import levels** from another bot's leaderboard export (CSV) in the control panel's Levels settings. Preview it first, choose how it combines with the levels here, and undo it in one step if needed." },
   { id: 'level-claims', date: '2026-12-16', text: '**`/claim-level`**: members can bring their level over from MEE6, Tatsu or Amari themselves, once each. Turn it on with `/levels claims`.' },
+  { id: 'server-roles', date: '2026-12-18', text: '`/setup roles` makes **High Staff**, **Moderator**, **Staff**, **Bot** and **Member** roles, using any you already have, and can give Member to new members and Bot to new bots.' },
+  { id: 'staff-section', date: '2026-12-18', text: '`/setup staff` makes a **Staff** category only your team can see, with #staff-general, #staff-bot-logs, #staff-bot-commands and two voice channels. Full setup now does roles and the staff section too.' },
+  { id: 'ticket-archive-role', date: '2026-12-18', text: "Tickets can have an **archive role**: only it and admins see closed tickets and export other members' transcripts. With roles set up, Moderator handles tickets and High Staff sees the archive." },
 ];
 
 const ZONE = 'America/New_York';

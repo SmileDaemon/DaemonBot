@@ -28,7 +28,11 @@ function createStore(name) {
   }
 }
 
-/** Per-server settings, keyed by guild ID: { logChannelId, wordFilter, tickets: { sectionId, channelId, panelMessageId, types, staffRoleId, queueChannelId, pingStaff, categoryId, archiveCategoryId } } */
+/**
+ * Per-server settings, keyed by guild ID: { logChannelId, wordFilter, tickets: { sectionId, channelId, panelMessageId, types,
+ * staffRoleId, archiveRoleId, queueChannelId, pingStaff, categoryId, archiveCategoryId }, roles, staffSection, ... }.
+ * roles and staffSection are described in features/serverRoles.js.
+ */
 export const guildConfig = createStore('config');
 
 /** Tickets, keyed by guild ID: { next, byChannel: { [channelId]: ticket } } */

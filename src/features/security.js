@@ -12,6 +12,7 @@ import {
   time,
 } from 'discord.js';
 import { COLORS, logEvent } from '../utils/logging.js';
+import { canGiveRole } from '../utils/moderation.js';
 import { refuse } from '../utils/refused.js';
 import { guildConfig, securityState } from '../utils/store.js';
 import { BACKUP_EVERY_MS, latestBackup, takeBackup } from './backups.js';
@@ -58,7 +59,12 @@ const LIMIT_RANGES = {
   duplicateChannels: [2, 20], mentionLimit: [2, 50], nukeCount: [2, 50], nukeSeconds: [10, 600],
 };
 const TIMEOUT_MS = 10 * 60_000;
-const LOCKED_PERMISSIONS = [P.SendMessages, P.SendMessagesInThreads, P.CreatePublicThreads, P.CreatePrivateThreads, P.AddReactions];
+/**
+ * What a lockdown takes from @everyone. Server roles never hands people a role that gives any of these, since
+ * Discord adds up all of a member's roles and its holders would keep posting through a lockdown.
+ */
+export const LOCKDOWN_TAKES = ['SendMessages', 'SendMessagesInThreads', 'CreatePublicThreads', 'CreatePrivateThreads', 'AddReactions'];
+const LOCKED_PERMISSIONS = LOCKDOWN_TAKES.map((p) => P[p]);
 
 // ---------------------------------------------------------------------------
 //   Settings and state
@@ -90,6 +96,25 @@ function saveSettings(guildId, settings) {
 const stateOf = (guildId) => ({ lockdown: null, raid: null, incidents: [], ...securityState.get(guildId, {}) });
 const saveState = (guildId, state) => securityState.set(guildId, state);
 
+/** Whether nobody new should be let further in right now: a raid or a lockdown is on. Server roles checks it too. */
+export function underAttack(guildId) {
+  const { raid, lockdown } = stateOf(guildId);
+  return Boolean(raid || lockdown);
+}
+
+/**
+ * The join gate as other features need it: the roles it uses (the one in use, and one chosen for it), whether
+ * it's up, and the role people get when they pass it. Server roles uses this so it never hands out a way past it.
+ */
+export function joinGateOf(guildId) {
+  const { gate, gateOptions } = securitySettings(guildId);
+  return {
+    roleIds: [gate?.roleId, gateOptions.mode === 'manual' ? gateOptions.roleId : null].filter(Boolean),
+    up: Boolean(on(guildId, 'joinGate') && gate?.roleId),
+    roleId: gate?.roleId ?? null,
+  };
+}
+
 /** Whether any role sits above the bot's, which stops it acting on members with those roles. */
 export function botRoleIsTop(guild) {
   const mine = guild.members.me.roles.highest;
@@ -104,21 +129,29 @@ async function otherBots(guild) {
   return [...members.filter((m) => m.user.bot && m.id !== guild.members.me.id).keys()];
 }
 
-/** Checks the role and channel picked for a join gate the server manages itself. */
-function checkGateOptions(guild, options) {
+/**
+ * Checks the role and channel picked for a join gate the server manages itself. Everyone who presses Verify
+ * gets that role, so `by` (who is making the change: a GuildMember, or 'owner' for the bot's owners) must be
+ * able to give it out themselves when they pick a new one. The panel sends the gate's setup with every save,
+ * so keeping the role already chosen (`current`) isn't checked again.
+ */
+function checkGateOptions(guild, options, by, current) {
   if (options.mode === 'auto') return { mode: 'auto' };
   if (options.mode !== 'manual') refuse('The join gate is either set up for you or uses your own role and channel.');
   const role = guild.roles.cache.get(options.roleId);
   const channel = guild.channels.cache.get(options.channelId);
   if (!role || role.id === guild.id || role.managed) refuse('Pick a role for verified members.');
   if (role.position >= guild.members.me.roles.highest.position) refuse(`I can't give out @${role.name}: it's above my role. ${ROLE_HINT}`);
+  const kept = current?.mode === 'manual' && current.roleId === role.id;
+  if (!kept && by !== 'owner' && !canGiveRole(by, role)) refuse(`You can only pick @${role.name} if you could give it out yourself: that needs Manage Roles and a role above it.`);
   if (channel?.type !== ChannelType.GuildText) refuse('Pick a text channel for the Verify button.');
   if (!channel.permissionsFor(guild.members.me).has([P.ViewChannel, P.SendMessages, P.EmbedLinks])) refuse(`I need View Channel, Send Messages and Embed Links in #${channel.name}.`);
   return { mode: 'manual', roleId: role.id, channelId: channel.id };
 }
 
 /** Checks and applies changes from the control panel: modules, limits, trusted roles and members, and the join gate's setup. */
-export async function saveSecuritySettings(guild, changes) {
+/** `by` is who is making the change (see checkGateOptions); needed only to change the join gate's setup. */
+export async function saveSecuritySettings(guild, changes, by) {
   const firstTime = !guildConfig.get(guild.id, {}).security;
   const current = securitySettings(guild.id);
   const next = { ...current, modules: { ...current.modules }, limits: { ...current.limits }, trusted: { ...current.trusted } };
@@ -144,7 +177,7 @@ export async function saveSecuritySettings(guild, changes) {
     next.trusted = { roles: [...new Set(roles)], users: [...new Set(users)].slice(0, 50) };
   }
   if (firstTime) next.trusted.users = [...new Set([...next.trusted.users, ...(await otherBots(guild))])].slice(0, 50);
-  if (changes.gateOptions) next.gateOptions = checkGateOptions(guild, changes.gateOptions);
+  if (changes.gateOptions) next.gateOptions = checkGateOptions(guild, changes.gateOptions, by, current.gateOptions);
   // Changing how the gate is set up while it's on takes the old one down and puts the new one up.
   const gateChanged = JSON.stringify(next.gateOptions) !== JSON.stringify(current.gateOptions);
   if (current.modules.joinGate && current.gate && (!next.modules.joinGate || gateChanged)) {

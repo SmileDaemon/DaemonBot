@@ -3,6 +3,19 @@ import { buildModal, checkPostAccess, field } from '../../utils/embeds.js';
 import { COLORS, logEvent } from '../../utils/logging.js';
 import { ephemeral } from '../../utils/moderation.js';
 import { MESSAGE_LINK, defaultColor, isHttpUrl, parseColor } from '../../utils/parse.js';
+import { guildConfig } from '../../utils/store.js';
+
+/**
+ * Why a message of the bot's can't be edited here, or null. Only posts like /embed's and /announce's: not entries
+ * in the log channel (the record of what staff did), nor messages with buttons or menus (ticket panels, the
+ * verify gate, raid alerts, voice channel controls).
+ */
+function notEditable(message, guild) {
+  if (message.author.id !== guild.client.user.id || !message.embeds.length) return 'I can only edit embeds that I posted.';
+  if (message.channelId === guildConfig.get(guild.id, {}).logChannelId) return "Log entries can't be edited.";
+  if (message.components.length) return "That message has buttons or menus I manage, so it can't be edited here.";
+  return null;
+}
 
 /** If the embed's image is a file attached to the message (e.g. from /announce), returns that attachment. */
 function attachedImage(message, embed) {
@@ -24,10 +37,7 @@ function embedModal(customId, title, existing, attachment) {
 
 /** Opens the edit form for a message the bot posted. Shared by /embed edit and the "Edit Embed" right-click menu. */
 export async function openEditModal(interaction, message) {
-  if (message.author.id !== interaction.client.user.id || !message.embeds.length) {
-    return interaction.reply(ephemeral('I can only edit embeds that I posted.'));
-  }
-  const error = checkPostAccess(interaction, message.channel);
+  const error = notEditable(message, interaction.guild) ?? checkPostAccess(interaction, message.channel);
   if (error) return interaction.reply(ephemeral(error));
 
   const [embed] = message.embeds;
@@ -86,6 +96,8 @@ export default {
     const channel = await interaction.guild.channels.fetch(channelId);
     const message = mode === 'edit' ? await channel.messages.fetch(messageId).catch(() => null) : null;
     if (mode === 'edit' && !message) return interaction.reply(ephemeral('That message no longer exists.'));
+    const refused = message && notEditable(message, interaction.guild);
+    if (refused) return interaction.reply(ephemeral(refused));
 
     const colorInput = field(interaction, 'color');
     const color = colorInput ? parseColor(colorInput) : defaultColor;

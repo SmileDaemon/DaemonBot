@@ -9,6 +9,7 @@ import { registerLevelClaims } from './features/levelClaims.js';
 import { registerLevels } from './features/levels.js';
 import { registerSecurity } from './features/security.js';
 import { registerServerLogs } from './features/serverLogs.js';
+import { registerServerRoles } from './features/serverRoles.js';
 import { registerStatChannels } from './features/statChannels.js';
 import { registerTempVoice } from './features/tempVoice.js';
 import { registerTranscripts } from './features/transcripts.js';
@@ -86,6 +87,8 @@ if (panelEnabled) intents.add(GatewayIntentBits.GuildMessages);
 if (gamesEnabled) intents.add(GatewayIntentBits.GuildPresences).add(GatewayIntentBits.GuildMembers);
 
 const client = new Client({ intents: [...intents], partials: [...new Set(partials)] });
+// Each feature waits for the ready event on its own: more listeners than Node's warning level of 10.
+client.setMaxListeners(25);
 client.commands = await loadCommands();
 if (musicEnabled) setupMusic(client);
 if (panelEnabled) startPanel(client);
@@ -149,6 +152,7 @@ if (levelsEnabled) {
 if (statChannelsEnabled) registerStatChannels(client);
 if (tempVoiceEnabled) registerTempVoice(client);
 if (securityEnabled) registerSecurity(client);
+registerServerRoles(client);
 registerUpdates(client);
 registerTerms(client);
 registerTranscripts(client);

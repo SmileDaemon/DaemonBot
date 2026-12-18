@@ -17,6 +17,10 @@ const dirty = new Set();
 /** XP needed to go from `level` to the next one: 100, 155, 220, 295, ... */
 const xpForNext = (level) => 5 * level ** 2 + 50 * level + 100;
 
+// The most anyone can have: /levels setxp allows up to MAX_XP, and imports and claims are held to both.
+export const MAX_LEVEL = 1000;
+export const MAX_XP = 100_000_000;
+
 /** Total XP at the start of a level, with no progress towards the next. */
 export function xpAtLevel(level) {
   let xp = 0;

@@ -1,7 +1,7 @@
-import { InteractionContextType, MessageFlags, PermissionFlagsBits, SlashCommandBuilder, TextInputStyle } from 'discord.js';
+import { InteractionContextType, MessageFlags, SlashCommandBuilder, TextInputStyle } from 'discord.js';
 import { buildModal, field } from '../../utils/embeds.js';
 import { ephemeral, outcome } from '../../utils/replies.js';
-import { MAX_OPEN_PER_USER, claimTicket, closeTicket, openTicket, resetPanel, ticketSettings, ticketTypeMenu, ticketTypes } from '../../features/tickets.js';
+import { MAX_OPEN_PER_USER, canSeeArchive, claimTicket, closeTicket, openTicket, resetPanel, ticketSettings, ticketTypeMenu, ticketTypes } from '../../features/tickets.js';
 import { KEEP_DAYS, transcriptFile, transcriptOf, transcriptsIn } from '../../features/transcripts.js';
 
 /** The form for a ticket of the type at `index` in the server's list. */
@@ -13,13 +13,10 @@ const openTicketModal = (guildId, index = 0) =>
 
 const notSetUp = "Tickets aren't set up here yet. An admin can run `/setup tickets`.";
 
-/** Staff can export any transcript; members only those of their own tickets. */
-const canSeeAll = (member) =>
-  member.permissions.has(PermissionFlagsBits.ManageGuild) || member.roles.cache.has(ticketSettings(member.guild.id)?.staffRoleId ?? '');
-
 async function exportTranscripts(interaction) {
   const number = interaction.options.getInteger('number');
-  const all = canSeeAll(interaction.member);
+  // Whoever can read the archive (its role, and admins) can export any transcript; everyone else only their own.
+  const all = canSeeArchive(interaction.member, ticketSettings(interaction.guild.id));
   const mine = (t) => all || t.openerId === interaction.user.id;
   const list = number ? [transcriptOf(interaction.guild.id, number)].filter(Boolean) : transcriptsIn(interaction.guild.id);
   const visible = list.filter(mine);

@@ -12,6 +12,7 @@ import {
   XP_DEFAULTS,
 } from '../../features/levels.js';
 import { COLORS, logEvent } from '../../utils/logging.js';
+import { canGiveRole } from '../../utils/moderation.js';
 import { ephemeral } from '../../utils/replies.js';
 import { defaultColor } from '../../utils/parse.js';
 import { isOptedOut } from '../../utils/store.js';
@@ -199,6 +200,10 @@ export default {
       if (role.managed || role.id === guild.id) return interaction.reply(ephemeral("That role can't be given out."));
       if (!guild.members.me.permissions.has(PermissionFlagsBits.ManageRoles) || !role.editable) {
         return interaction.reply(ephemeral(`I need Manage Roles, and my highest role must be above ${role}.`));
+      }
+      // /levels setxp can put anyone at that level, so a reward is a role given on this person's say-so.
+      if (!canGiveRole(interaction.member, role)) {
+        return interaction.reply(ephemeral(`You can only make ${role} a reward if you could give it out yourself: that needs Manage Roles and a role above it.`));
       }
       saveLevelSettings(guild.id, { rewards: { ...settings.rewards, [level]: role.id } });
       await interaction.deferReply(ephemeral());

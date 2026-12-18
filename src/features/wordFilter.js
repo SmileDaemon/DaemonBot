@@ -63,10 +63,17 @@ export function startWordFilter() {
   watchFile(SAVED_WORDS, { interval: 2_000 }, loadWords);
 }
 
+/**
+ * Shortens every run of one character to three ("fagggggot" -> "fagggot"). A doubled letter compiles to `g+g+`,
+ * which backtracks quadratically over a long run, so a long message could stall the bot. Entries never repeat a
+ * letter more than three times, so nothing that matched before stops matching.
+ */
+const squeeze = (text) => text.replace(/(.)\1{3,}/gsu, '$1$1$1');
+
 /** Returns the list entry that `text` violates, or null. */
 export function findBlockedTerm(text, list = terms) {
-  const plain = normalize(text);
-  const unLeeted = plain.replace(/[0134578@$!|+]/g, (ch) => LEET[ch] ?? ch);
+  const plain = squeeze(normalize(text));
+  const unLeeted = squeeze(plain.replace(/[0134578@$!|+]/g, (ch) => LEET[ch] ?? ch));
   // Check both forms: "fag!" only matches before leet-swapping, "f@g" only after.
   return list.find(({ regex }) => regex.test(plain) || regex.test(unLeeted))?.entry ?? null;
 }

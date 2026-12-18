@@ -27,6 +27,13 @@ export default {
     const userWarnings = guildWarnings[user.id] ?? [];
 
     if (interaction.options.getSubcommand() === 'clear') {
+      // Like /warn: not your own record, nor that of someone at or above your highest role.
+      const { guild, member: moderator } = interaction;
+      const member = interaction.options.getMember('user');
+      if (user.id === interaction.user.id && moderator.id !== guild.ownerId) return interaction.reply(ephemeral("You can't clear your own warnings."));
+      if (member && moderator.id !== guild.ownerId && member.roles.highest.position >= moderator.roles.highest.position) {
+        return interaction.reply(ephemeral("You can't clear the warnings of someone whose highest role is equal to or above yours."));
+      }
       if (!userWarnings.length) return interaction.reply(ephemeral(`${user.tag} has no warnings.`, 'info'));
       const { [user.id]: _removed, ...rest } = guildWarnings;
       warnings.set(interaction.guild.id, rest);

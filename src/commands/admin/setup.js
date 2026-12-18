@@ -15,15 +15,19 @@ import { botRoleIsTop, ROLE_HINT } from '../../features/security.js';
 import { handleWelcome } from '../../features/terms.js';
 import { DEFAULT_STATS, MAX_STATS, statSettings } from '../../features/statChannels.js';
 import { handleTempVoice, removeTempVoice, tempVoiceSettings } from '../../features/tempVoice.js';
-import { parseTicketTypes, ticketSettings, ticketTypes } from '../../features/tickets.js';
+import { archiveText, parseTicketTypes, ticketSettings, ticketTypes } from '../../features/tickets.js';
 import {
   checkTickets,
   defaultPlan,
+  rolesSummary,
   runFullSetup,
   setLogChannel,
+  setUpRoles,
+  setUpStaff,
   setUpStats,
   setUpTempVoice,
   setUpTickets,
+  staffSummary,
 } from '../../features/fullSetup.js';
 import { COLORS, logEvent } from '../../utils/logging.js';
 import { refuse, Refused } from '../../utils/refused.js';
@@ -40,6 +44,7 @@ const off = (flag) => process.env[flag] !== 'true';
 function ticketsForm(interaction) {
   checkTickets(interaction.guild);
   const role = interaction.options.getRole('staff_role');
+  const archive = interaction.options.getRole('archive_role');
   const queue = interaction.options.getChannel('queue_channel');
   if (queue && !queue.permissionsFor(interaction.guild.members.me).has([P.ViewChannel, P.SendMessages, P.EmbedLinks])) {
     refuse(`I need View Channel, Send Messages, and Embed Links in ${queue}.`);
@@ -53,7 +58,7 @@ function ticketsForm(interaction) {
     .setValue(ticketTypes(ticketSettings(interaction.guild.id)).join('\n'));
   return interaction.showModal(
     new ModalBuilder()
-      .setCustomId(`setup:tickets:${role?.id ?? '-'}:${queue?.id ?? '-'}:${ping}`)
+      .setCustomId(`setup:tickets:${role?.id ?? '-'}:${queue?.id ?? '-'}:${ping}:${archive?.id ?? '-'}`)
       .setTitle('Set up tickets')
       .addLabelComponents(
         new LabelBuilder()
@@ -65,15 +70,19 @@ function ticketsForm(interaction) {
 }
 
 async function ticketsSubmit(interaction) {
-  const [, , role, queue, ping] = interaction.customId.split(':');
+  // Forms opened before archive_role existed have no fifth part: the archive stays as it was.
+  const [, , role, queue, ping, archive = '-'] = interaction.customId.split(':');
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   const types = parseTicketTypes(interaction.fields.getTextInputValue('types'));
   const staffRoleId = role === '-' ? null : role;
+  const archiveRoleId = archive === '-' ? undefined : archive;
   const queueChannelId = queue === '-' ? null : queue;
-  const { section, channel } = await setUpTickets(interaction.guild, interaction.user, { staffRoleId, queueChannelId, pingStaff: ping === '1', types });
+  const { section, channel } = await setUpTickets(interaction.guild, interaction.user, { staffRoleId, archiveRoleId, queueChannelId, pingStaff: ping === '1', types });
+  const archivedBy = archiveText(ticketSettings(interaction.guild.id));
   const notes = [
     `✅ Members open tickets from the dropdown in ${channel}, in **${section.name}**. Types: ${types.map((t) => `**${t}**`).join(', ')}.`,
-    `Each ticket gets its own channel that only its creator and ${staffRoleId ? `<@&${staffRoleId}>` : 'admins'} can see. Closed tickets move to an archive, where the creator can read but not post.`,
+    `Each ticket gets its own channel that only its creator, ${staffRoleId ? `<@&${staffRoleId}>` : 'admins'} and whoever sees closed tickets can see. ` +
+      `Closed tickets move to an archive seen by ${archivedBy}, where the creator can read but not post.`,
     staffRoleId ? null : 'To let a staff role handle tickets too, run this again with `staff_role`.',
     queueChannelId ? `New tickets are also listed in <#${queueChannelId}>, with their details, so make sure only staff can see it.` : 'Staff claim each ticket from a button inside its channel.',
   ];
@@ -160,11 +169,32 @@ async function removeTempVoiceCommand(interaction) {
   await logEvent(interaction.guild, { title: 'Temporary voice channels removed', color: COLORS.info, user: interaction.user });
 }
 
+async function roles(interaction) {
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  const autoAssign = interaction.options.getBoolean('auto_assign') ?? true;
+  const result = await setUpRoles(interaction.guild, interaction.user, { autoAssign, by: interaction.member });
+  const text = rolesSummary(result);
+  const { highStaff, moderator, staff: team } = result.roles;
+  const lines = [
+    `${text[0].toUpperCase()}${text.slice(1)}.`,
+    `Give your team ${team} and, on top, ${moderator} (moderation and tickets) or ${highStaff} (bans too, and closed tickets). ` +
+      'Run this again any time: roles already here are kept and never changed.',
+  ];
+  await interaction.editReply(notice(lines.join('\n\n'), { tone: result.notes.length ? 'warn' : 'success', title: 'Server roles are set up' }));
+}
+
+async function staff(interaction) {
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  const role = interaction.options.getRole('staff_role');
+  const result = await setUpStaff(interaction.guild, interaction.user, { staffRoleId: role?.id ?? null, by: interaction.member, logs: true });
+  await interaction.editReply(notice(`${staffSummary(result)}.`, { tone: 'success', title: 'The staff section is set up' }));
+}
+
 /** Everything at its defaults, one after another. Runs once per server, until a Full Reset in the control panel. */
 async function full(interaction) {
   const { guild, user } = interaction;
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-  const results = await runFullSetup(guild, user, defaultPlan(guild), 'discord');
+  const results = await runFullSetup(guild, user, defaultPlan(guild), 'discord', interaction.member);
   const lines = results.map((r) => `${r.ok ? '✅' : '⚠️'} **${r.name}:** ${r.text}`);
   if (!botRoleIsTop(guild)) lines.push('', `⚠️ **One more step:** ${ROLE_HINT}`);
   lines.push('', '🔒 Full setup is now locked for this server. Change each part with its own /setup command or in the control panel, or use Full Reset in the control panel\'s Danger Zone to run it again.');
@@ -172,7 +202,7 @@ async function full(interaction) {
   await interaction.editReply(notice(lines.join('\n'), { tone: allGood ? 'success' : 'warn', title: allGood ? 'Everything is set up' : 'Set up, with some gaps' }));
 }
 
-const RUN = { full, tickets: ticketsForm, serverstats: statsForm, logs, tempvoice: tempVoice, 'remove-tempvoice': removeTempVoiceCommand };
+const RUN = { full, roles, staff, tickets: ticketsForm, serverstats: statsForm, logs, tempvoice: tempVoice, 'remove-tempvoice': removeTempVoiceCommand };
 
 /** Replies with a refusal, whether or not the interaction was already deferred. */
 async function report(interaction, err, what) {
@@ -186,12 +216,25 @@ export default {
   data: new SlashCommandBuilder()
     .setName('setup')
     .setDescription('Admins: set up the bot\'s features')
-    .addSubcommand((s) => s.setName('full').setDescription('Set up everything at its defaults, once per server: logs, tickets, temp voice and server stats'))
+    .addSubcommand((s) => s.setName('full').setDescription('Set up everything at its defaults, once per server: roles, staff section, logs, tickets and more'))
+    .addSubcommand((s) =>
+      s
+        .setName('roles')
+        .setDescription('Make High Staff, Moderator, Staff, Bot and Member roles, using any that already exist')
+        .addBooleanOption((o) => o.setName('auto_assign').setDescription('Give Member to new members and Bot to new bots, and once to everyone here (default: yes)')),
+    )
+    .addSubcommand((s) =>
+      s
+        .setName('staff')
+        .setDescription('Make a Staff category only staff can see, with 3 text and 2 voice channels')
+        .addRoleOption((o) => o.setName('staff_role').setDescription('Role that can see it (default: High Staff, Moderator and Staff from /setup roles)')),
+    )
     .addSubcommand((s) =>
       s
         .setName('tickets')
         .setDescription('Make the Support Tickets section and its ticket dropdown (asks for the ticket types)')
         .addRoleOption((o) => o.setName('staff_role').setDescription('Role that can see and claim tickets (admins only if left out)'))
+        .addRoleOption((o) => o.setName('archive_role').setDescription('Role that can see closed tickets too (if left out: as before, else the staff role)'))
         .addChannelOption((o) =>
           o
             .setName('queue_channel')

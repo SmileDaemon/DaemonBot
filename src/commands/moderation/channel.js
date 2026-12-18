@@ -34,6 +34,10 @@ export default {
   async execute(interaction) {
     const channel = interaction.options.getChannel('channel') ?? interaction.channel;
     if (!TEXT_CHANNELS.includes(channel.type)) return interaction.reply(ephemeral('That only works in text or announcement channels.'));
+    // Discord checks Manage Channels where the command is run; the channel it acts on can be another one.
+    if (!channel.permissionsFor(interaction.member)?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ManageChannels])) {
+      return interaction.reply(ephemeral(`You need Manage Channels in ${channel} to do that there.`));
+    }
 
     const everyone = interaction.guild.roles.everyone;
     const auditReason = `${interaction.user.tag} via /channel`;

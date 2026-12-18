@@ -2,6 +2,7 @@ import { EmbedBuilder, InteractionContextType, PermissionFlagsBits, SlashCommand
 import { COLORS, logEvent } from '../../utils/logging.js';
 import { ephemeral } from '../../utils/moderation.js';
 import { defaultColor } from '../../utils/parse.js';
+import { archiveText } from '../../features/tickets.js';
 import { guildConfig } from '../../utils/store.js';
 
 const onOff = (envVar, serverValue) =>
@@ -37,7 +38,7 @@ export default {
           {
             name: 'Tickets',
             value: t
-              ? `Button in <#${t.channelId}> · queue ${t.queueChannelId ? `<#${t.queueChannelId}>` : 'none'} · staff <@&${t.staffRoleId}>${t.pingStaff ? ' (pinged)' : ''}`
+              ? `Button in <#${t.channelId}> · queue ${t.queueChannelId ? `<#${t.queueChannelId}>` : 'none'} · handled by ${t.staffRoleId ? `<@&${t.staffRoleId}>` : 'admins only'}${t.pingStaff ? ' (pinged)' : ''} · closed tickets seen by ${archiveText(t)}`
               : 'Not set up (`/setup tickets`)',
           },
         );

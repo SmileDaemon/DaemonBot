@@ -4,9 +4,10 @@ import { refuse, Refused } from '../utils/refused.js';
 import { guildConfig } from '../utils/store.js';
 import { saveLevelSettings, XP_DEFAULTS } from './levels.js';
 import { enableDefaultSecurity, resetSecurity, ROLE_HINT } from './security.js';
+import { assignEveryone, buildRoles, buildStaffSection, ROLES, setUpRolesOf, staffSection, stopHandingOut, teamRolesOf } from './serverRoles.js';
 import { addStats, saveStatChannels, statSettings } from './statChannels.js';
 import { BOT_NEEDS as TEMP_VOICE_NEEDS, removeTempVoice, setupTempVoice, tempVoiceSettings } from './tempVoice.js';
-import { allTickets, setupTicketSection, ticketSettings, ticketTypes } from './tickets.js';
+import { allTickets, archiveText, setupTicketSection, ticketSettings, ticketTypes } from './tickets.js';
 
 // Each part of a server's setup, shared by /setup and the control panel. A full setup (/setup full or the
 // panel's Full Setup) can run once per server; after that it's locked until a Full Reset.
@@ -39,7 +40,8 @@ export async function setUpTickets(guild, user, options) {
     user,
     fields: [
       { name: 'Channel', value: `${channel}`, inline: true },
-      { name: 'Staff role', value: options.staffRoleId ? `<@&${options.staffRoleId}>` : 'Admins only', inline: true },
+      { name: 'Handled by', value: options.staffRoleId ? `<@&${options.staffRoleId}>` : 'Admins only', inline: true },
+      { name: 'Archive seen by', value: archiveText(ticketSettings(guild.id)), inline: true },
       { name: 'Types', value: options.types.join(', ').slice(0, 1024) },
     ],
   });
@@ -49,7 +51,14 @@ export async function setUpTickets(guild, user, options) {
 /** The ticket options a server has, or the defaults: for /setup full, and to fill the panel's forms. */
 const ticketDefaults = (guild) => {
   const saved = ticketSettings(guild.id);
-  return { staffRoleId: saved?.staffRoleId ?? null, queueChannelId: saved?.queueChannelId ?? null, pingStaff: saved?.pingStaff ?? false, types: ticketTypes(saved) };
+  return {
+    staffRoleId: saved?.staffRoleId ?? null,
+    // A server that chose admins only (null) keeps it: in a plan, null means High Staff.
+    archiveRoleId: saved && Object.hasOwn(saved, 'archiveRoleId') ? (saved.archiveRoleId ?? 'none') : undefined,
+    queueChannelId: saved?.queueChannelId ?? null,
+    pingStaff: saved?.pingStaff ?? false,
+    types: ticketTypes(saved),
+  };
 };
 
 export async function setUpStats(guild, user, picks) {
@@ -70,6 +79,75 @@ export async function setUpTempVoice(guild, user) {
   return result;
 }
 
+/**
+ * The High Staff, Moderator, Staff, Bot and Member roles. `by` is who asked (a GuildMember, or 'owner'). With
+ * autoAssign, everyone already here gets theirs in the background, and the log says when that's done.
+ */
+export async function setUpRoles(guild, user, { autoAssign, by }) {
+  const result = await buildRoles(guild, { autoAssign, by });
+  const { member, bot } = result.roles;
+  const started = result.autoAssign && assignEveryone(guild, (given) =>
+    given && logEvent(guild, { title: 'Server roles given out', color: COLORS.info, user, description: `${given} member(s) already here got ${member} or ${bot}.` }),
+  );
+  await logEvent(guild, {
+    title: result.made.length ? 'Server roles set up' : 'Server roles checked',
+    color: COLORS.info,
+    user,
+    fields: [
+      { name: 'Roles', value: ROLES.map(({ key }) => `${result.roles[key]}`).join(' '), inline: true },
+      { name: 'Made now', value: result.made.length ? result.made.map((r) => `${r}`).join(' ') : 'None', inline: true },
+      { name: 'On join', value: result.autoAssign ? `${member}, or ${bot} for bots` : 'Nothing', inline: true },
+      ...(result.notes.length ? [{ name: 'Notes', value: result.notes.join('\n').slice(0, 1024) }] : []),
+    ],
+  });
+  return { ...result, assigning: Boolean(started) };
+}
+
+/** One line on what setUpRoles did, for /setup and the panel. */
+export function rolesSummary({ roles, made, notes, autoAssign, assigning }) {
+  const { member, bot } = roles;
+  const kept = ROLES.map(({ key }) => roles[key]).filter((r) => !made.includes(r));
+  const summary = [
+    made.length ? `made ${made.map((r) => `${r}`).join(', ')}` : null,
+    kept.length ? `kept ${kept.map((r) => `${r}`).join(', ')} as ${kept.length === 1 ? 'it was' : 'they were'}` : null,
+    autoAssign ? `new members get ${member} and bots get ${bot}${assigning ? '; giving them to everyone already here now' : ''}` : null,
+  ].filter(Boolean).join('; ');
+  // Each note is a sentence of its own. Like the other parts' summaries, this ends without a full stop: whoever shows it adds one.
+  return [summary, ...notes.map((n) => n.replace(/\.$/, ''))].join('. ');
+}
+
+/**
+ * The staff section, seen by `staffRoleId`, or else by High Staff, Moderator and Staff from the roles setup.
+ * With `logs`, #staff-bot-logs also becomes the log channel if the server has none (logging turned off on
+ * purpose stays off).
+ */
+export async function setUpStaff(guild, user, { staffRoleId, by, logs }) {
+  const chosen = staffRoleId && guild.roles.cache.get(staffRoleId);
+  if (staffRoleId && !chosen) refuse("That staff role doesn't exist anymore.");
+  const result = await buildStaffSection(guild, chosen ? [chosen] : teamRolesOf(guild), by);
+  const current = guildConfig.get(guild.id, {}).logChannelId;
+  const logsHere = logs && current !== null && !guild.channels.cache.has(current);
+  if (logsHere) await setLogChannel(guild, user, result.channels.logs);
+  await logEvent(guild, {
+    title: result.made ? 'Staff section set up' : 'Staff section checked',
+    color: COLORS.info,
+    user,
+    fields: [
+      { name: 'Category', value: result.category.name, inline: true },
+      { name: 'Seen by', value: result.team.map((r) => `${r}`).join(' '), inline: true },
+      { name: 'Made now', value: String(result.made), inline: true },
+    ],
+  });
+  return { ...result, logsHere };
+}
+
+/** One line on what setUpStaff did. */
+export function staffSummary({ category, channels, team, made, logsHere }) {
+  const list = Object.values(channels).map((c) => `${c}`).join(', ');
+  return `${list} in **${category.name}**, seen only by ${team.map((r) => `${r}`).join(', ')} and me${made ? '' : ' (all kept as they were, now staff-only)'}` +
+    (logsHere ? `; logs go to ${channels.logs}` : '');
+}
+
 /** Sets the log channel, or turns logging off. Logged before turning off and after turning on, so either way it's recorded. */
 export async function setLogChannel(guild, user, channel) {
   if (channel && !channel.permissionsFor(guild.members.me).has(BOT_NEEDS_IN_LOG_CHANNEL)) {
@@ -81,10 +159,15 @@ export async function setLogChannel(guild, user, channel) {
   if (channel) await logEvent(guild, entry);
 }
 
-/** The log channel there is, or a new staff-only one. */
+/** The log channel there is, else the staff section's #staff-bot-logs, else a new staff-only one. */
 export async function defaultLogChannel(guild, user) {
   const current = guild.channels.cache.get(guildConfig.get(guild.id, {}).logChannelId);
   if (current) return { channel: current, made: false };
+  const staffLogs = guild.channels.cache.get(staffSection(guild.id)?.channelIds?.logs);
+  if (staffLogs?.type === ChannelType.GuildText) {
+    await setLogChannel(guild, user, staffLogs);
+    return { channel: staffLogs, made: false, staff: true };
+  }
   if (!guild.members.me.permissions.has([P.ManageChannels, P.ManageRoles, ...BOT_NEEDS_IN_LOG_CHANNEL])) refuse('For a log channel I need Manage Channels and Manage Roles.');
   const channel = await guild.channels.create({
     name: LOG_CHANNEL_NAME,
@@ -116,22 +199,36 @@ function checkFullSetupUnlocked(guild) {
 }
 
 /** /setup full's plan: everything at its defaults. Parts left out of a plan are left as they are. */
-export const defaultPlan = (guild) => ({ log: { mode: 'auto' }, tickets: ticketDefaults(guild), tempVoice: true, stats: { types: ['members', 'bots'], roleIds: [] }, security: true });
+export const defaultPlan = (guild) => ({
+  roles: { autoAssign: true },
+  staff: { staffRoleId: null },
+  log: { mode: 'auto' },
+  tickets: ticketDefaults(guild),
+  tempVoice: true,
+  stats: { types: ['members', 'bots'], roleIds: [] },
+  security: true,
+});
 
 /**
  * Runs a full setup: every part in `plan`, one after another, then locks it. A part that can't be set up is
- * reported and the rest still run. Returns [{ name, ok, text }] for the reply.
- *   log:       { mode: 'auto' (keep the current one, or make #bot-logs) | 'channel' (channelId) | 'off' }
- *   tickets:   { staffRoleId, queueChannelId, pingStaff, types } or false to skip
+ * reported and the rest still run. `by` is who asked: a GuildMember, or 'owner'. Returns [{ name, ok, text }].
+ *   roles:     { autoAssign } to make (or find) High Staff, Moderator, Staff, Bot and Member, or false to skip
+ *   staff:     { staffRoleId (null: High Staff, Moderator and Staff) } to make the staff section, or false to skip
+ *   log:       { mode: 'auto' (keep the current one, else #staff-bot-logs, else make #bot-logs) | 'channel' (channelId) | 'off' }
+ *   tickets:   { staffRoleId (null: Moderator, if there is one), archiveRoleId (null: High Staff, if there is one; 'none': admins only),
+ *                queueChannelId, pingStaff, types } or false to skip
  *   tempVoice: true to set up, false to skip
  *   stats:     { types, roleIds } or false to skip
  *   security:  true to turn on the join alarm, mention guard, link filter, anti-nuke and backups
  *   levels:    { enabled, announce, message, xp } (panel only)
  *   wordFilter: true or false (panel only)
  */
-export async function runFullSetup(guild, user, plan, via) {
+export async function runFullSetup(guild, user, plan, via, by) {
   checkFullSetupUnlocked(guild);
   const parts = [];
+  // Roles and the staff section first: the log channel and tickets can use them.
+  if (plan.roles) parts.push(['Roles', async () => rolesSummary(await setUpRoles(guild, user, { autoAssign: Boolean(plan.roles.autoAssign), by }))]);
+  if (plan.staff) parts.push(['Staff section', async () => staffSummary(await setUpStaff(guild, user, { staffRoleId: plan.staff.staffRoleId ?? null, by, logs: false }))]);
   if (plan.log) {
     parts.push(['Log channel', async () => {
       if (plan.log.mode === 'off') {
@@ -144,8 +241,8 @@ export async function runFullSetup(guild, user, plan, via) {
         await setLogChannel(guild, user, channel);
         return `${channel}`;
       }
-      const { channel, made } = await defaultLogChannel(guild, user);
-      return made ? `${channel}, made for staff only` : `${channel}, kept as it was`;
+      const { channel, made, staff } = await defaultLogChannel(guild, user);
+      return made ? `${channel}, made for staff only` : staff ? `${channel}, in the staff section` : `${channel}, kept as it was`;
     }]);
   }
   if (plan.wordFilter !== undefined) {
@@ -156,8 +253,15 @@ export async function runFullSetup(guild, user, plan, via) {
   }
   if (plan.tickets) {
     parts.push(['Tickets', async () => {
-      const { channel } = await setUpTickets(guild, user, plan.tickets);
-      return `dropdown in ${channel} with ${plan.tickets.types.length} type${plan.tickets.types.length === 1 ? '' : 's'}${plan.tickets.staffRoleId ? '' : '; admins only'}`;
+      const { moderator, highStaff } = setUpRolesOf(guild);
+      const options = {
+        ...plan.tickets,
+        staffRoleId: plan.tickets.staffRoleId ?? moderator?.id ?? null,
+        archiveRoleId: plan.tickets.archiveRoleId === 'none' ? null : (plan.tickets.archiveRoleId ?? highStaff?.id ?? undefined),
+      };
+      const { channel } = await setUpTickets(guild, user, options);
+      return `dropdown in ${channel} with ${options.types.length} type${options.types.length === 1 ? '' : 's'}; ` +
+        `handled by ${options.staffRoleId ? `<@&${options.staffRoleId}>` : 'admins only'}; closed tickets seen by ${archiveText(ticketSettings(guild.id))}`;
     }]);
   }
   if (plan.tempVoice) parts.push(['Temporary voice', async () => `join ${(await setUpTempVoice(guild, user)).hub} to make a channel`]);
@@ -205,7 +309,7 @@ export async function runFullSetup(guild, user, plan, via) {
 /**
  * Undoes a full setup so it can run again. Removes what the bot builds (stat channels, temporary voice, the
  * ticket dropdown channel) and puts settings back to their defaults. Never touches ticket channels, the
- * archive, the log channel itself, or anyone's XP. Returns [{ name, text }].
+ * archive, the log channel itself, the roles or the staff section, or anyone's XP. Returns [{ name, text }].
  */
 export async function fullReset(guild, user) {
   const results = [];
@@ -233,6 +337,8 @@ export async function fullReset(guild, user) {
       note('Tickets', '"Create A Ticket" channel removed and ticket settings cleared; closed tickets stay in their archive');
     }
   }
+  if (stopHandingOut(guild.id)) note('Roles', 'kept, with everyone who has them; new members no longer get one automatically');
+  if (staffSection(guild.id)) note('Staff section', 'kept, with its history');
   await resetSecurity(guild);
   note('Raid protection', 'every protection off and any lockdown lifted; backups are kept');
   saveLevelSettings(guild.id, { enabled: true, announce: 'here', message: null, xp: { ...XP_DEFAULTS }, rewards: {} });

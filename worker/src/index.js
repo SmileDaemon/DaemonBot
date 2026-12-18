@@ -37,6 +37,8 @@ const COMMANDS = {
   'levelimport.apply': 'guild',
   'levelimport.cancel': 'guild',
   'levelimport.undo': 'guild',
+  'roles.setup': 'guild',
+  'staff.setup': 'guild',
   'setup.full': 'guild',
   'setup.reset': 'guild',
   'security.update': 'guild',
@@ -430,6 +432,8 @@ async function me(env, session) {
     user: { id: session.userId, username: session.username, avatar: session.avatar, isOwner: session.isOwner },
     guilds,
     bot: await botStatus(env),
+    // The changes this worker takes, so the panel can hold back buttons for ones it doesn't yet.
+    commands: Object.keys(COMMANDS),
   });
 }
 

@@ -1,3 +1,4 @@
+import { PermissionFlagsBits } from 'discord.js';
 import { notice } from './replies.js';
 
 export { COLORS, logAction } from './logging.js';
@@ -21,6 +22,17 @@ export function checkTarget(interaction, member, action) {
     return `My role is too low to ${action} that user. Move my role above theirs in Server Settings → Roles.`;
   }
   return null;
+}
+
+/**
+ * Whether someone could give out this role themselves in Discord: the server's owner, or a member with Manage
+ * Roles whose highest role is above it. Settings that make the bot hand out a role (level rewards, the join
+ * gate's role) check this, so Manage Server alone can't be turned into a higher role through the bot.
+ */
+export function canGiveRole(member, role) {
+  if (!member || !role) return false;
+  if (member.id === member.guild.ownerId) return true;
+  return member.permissions.has(PermissionFlagsBits.ManageRoles) && member.roles.highest.comparePositionTo(role) > 0;
 }
 
 /** DMs a user about a moderation action. Silently ignores users with DMs closed. */

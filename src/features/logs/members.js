@@ -1,5 +1,6 @@
 import { AuditLogEvent, Events, time } from 'discord.js';
 import { COLORS, logAction, logEvent } from '../../utils/logging.js';
+import { isRoleHandOut } from '../serverRoles.js';
 import { byBot, findAuditEntry, truncate } from './helpers.js';
 import { inviteField } from './invites.js';
 
@@ -99,7 +100,9 @@ export function registerMemberLogs(client, on) {
 
     const added = after.roles.cache.filter((r) => !before.roles.cache.has(r.id));
     const removed = before.roles.cache.filter((r) => !after.roles.cache.has(r.id));
-    if (added.size || removed.size) {
+    // Member or Bot handed out by the bot itself, on join or to everyone at once, gets no entry of its own.
+    const handedOut = !removed.size && added.size === 1 && isRoleHandOut(guild.id, user.id, added.firstKey());
+    if ((added.size || removed.size) && !handedOut) {
       const entry = await findAuditEntry(guild, AuditLogEvent.MemberRoleUpdate, user.id);
       await logEvent(guild, {
         title: 'Roles changed',

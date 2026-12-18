@@ -4,6 +4,7 @@ import { backupStats } from '../features/backups.js';
 import { connectionsIn } from '../features/connectionTracker.js';
 import { gamesOf, liveMs } from '../features/gameTracker.js';
 import { fullSetupDone } from '../features/fullSetup.js';
+import { serverRolesStatus } from '../features/serverRoles.js';
 import { claimSources } from '../features/levelClaims.js';
 import { importStatus } from '../features/levelImport.js';
 import { DEFAULT_LEVEL_MESSAGE, levelSettings, XP_DEFAULTS } from '../features/levels.js';
@@ -249,6 +250,7 @@ export function guildSnapshot(guild) {
       }))(levelSettings(guild.id)),
       levelImport: importStatus(guild),
       fullSetup: fullSetupDone(guild.id),
+      serverRoles: serverRolesStatus(guild),
       tickets: config.tickets ?? null,
       statChannels: statSettings(guild),
       tempVoice: tempVoiceStatus(guild),

@@ -585,23 +585,141 @@ function tempVoiceCard(guild) {
   return `<div class="card" id="temp-voice"><h2>Temporary voice channels</h2>${body}</div>`;
 }
 
-// Form pieces shared by Settings and the Setup tab's Full Setup. Field names are unique within each form.
+// ---------------------------------------------------------------------------
+//   Server roles and the staff section (Settings, and two parts of Full Setup)
+// ---------------------------------------------------------------------------
 
-function ticketFields(guild, t) {
-  const types = t?.types?.length ? t.types : ['Report A Problem'];
-  return `<label class="field"><span>Ticket types</span><textarea name="types" rows="4" spellcheck="false">${esc(types.join('\n'))}</textarea>
-      <span class="muted small">One per line, up to 25. Members pick one from the dropdown when they open a ticket.</span></label>
-    <label class="field"><span>Staff role</span><select name="staffRoleId">${option('', 'None: admins only', !t?.staffRoleId)}${guild.roles.map((r) => option(r.id, `@${r.name}`, r.id === t?.staffRoleId)).join('')}</select></label>
-    <label class="field"><span>Queue channel</span><select name="queueChannelId">${channelOptions(guild, t?.queueChannelId, 'None: claim inside each ticket')}</select>
-      <span class="muted small">Lists new tickets with their details, so pick a channel only staff can see.</span></label>
-    <label class="switch"><input type="checkbox" name="pingStaff"${t?.pingStaff ? ' checked' : ''}> Ping the staff role for new tickets</label>`;
+// The roles and channels the bot makes, by key. The bot can send its own role names (serverRoles.names).
+const ROLE_NAMES = { highStaff: 'High Staff', moderator: 'Moderator', staff: 'Staff', bot: 'Bot', member: 'Member' };
+const TEAM_KEYS = ['highStaff', 'moderator', 'staff'];
+// The snapshot lists only text channels, so the category and voice channels go by the names the bot gives them
+// (it reuses existing ones only when the names match).
+const STAFF_CHANNELS = [['general', '#staff-general'], ['logs', '#staff-bot-logs'], ['commands', '#staff-bot-commands'], ['vc1', '🔊 Staff VC 01'], ['vc2', '🔊 Staff VC 02']];
+/** "#staff-general, …, Staff VC 01 and Staff VC 02". */
+const staffChannelList = () => listOf(STAFF_CHANNELS.map(([, name]) => name.replace('🔊 ', '')));
+
+/** Whether the worker takes this kind of change yet. A new kind needs the worker deployed, and the worker lists what it takes in /api/me. */
+const workerTakes = (me, type) => Boolean(me?.commands?.includes(type));
+const notYet = (command) => `<p class="muted small">Not available here yet: the control panel's server needs an update first. <code>${command}</code> in Discord works now.</p>`;
+
+const roleNames = (guild) => ({ ...ROLE_NAMES, ...guild.settings.serverRoles?.names });
+const roleById = (guild, id) => (id ? guild.roles.find((r) => r.id === id) : null);
+
+/** The roles that see the staff section by default: High Staff, Moderator and Staff from the roles setup. */
+const teamRoleIds = (guild) => TEAM_KEYS.map((key) => guild.settings.serverRoles?.roles?.[`${key}RoleId`]).filter(Boolean);
+
+function autoAssignField(guild, checked) {
+  const sr = guild.settings.serverRoles;
+  const names = roleNames(guild);
+  return sr.canAutoAssign
+    ? `<label class="switch top"><input type="checkbox" name="autoAssign"${checked ? ' checked' : ''}> <span>Give new members @${esc(names.member)}, and bots @${esc(names.bot)}, when they join. Everyone already here gets theirs too, in the background.</span></label>`
+    : `<p class="muted small">Giving roles to people as they join needs the Server Members intent, which this bot doesn't have, so the roles are only made.</p>`;
 }
 
+/** Options for "who sees the staff section": the team from the roles setup, or one role. */
+function staffSeenByOptions(guild, selected) {
+  const team = teamRoleIds(guild).map((id) => roleById(guild, id)).filter(Boolean);
+  const names = roleNames(guild);
+  const fallback = team.length ? listOf(team.map((r) => `@${r.name}`)) : `${listOf(TEAM_KEYS.map((key) => `@${names[key]}`))} from Server roles`;
+  return option('', fallback, !selected) + guild.roles.map((r) => option(r.id, `Only @${r.name}`, r.id === selected)).join('');
+}
+
+function serverRolesCard(guild, me) {
+  const sr = guild.settings.serverRoles;
+  if (!sr) return '';
+  const names = roleNames(guild);
+  const r = sr.roles;
+  const ready = workerTakes(me, 'roles.setup');
+  const keys = Object.keys(sr.permissions ?? ROLE_NAMES);
+  const rows = keys.map((key) => {
+    const id = r?.[`${key}RoleId`];
+    const role = roleById(guild, id);
+    const name = role ? `@${esc(role.name)}` : `@${esc(names[key] ?? key)}${r ? ' <span class="muted">(deleted; set up again to remake it)</span>' : ''}`;
+    const perms = sr.permissions?.[key] ?? [];
+    return `<tr><td>${name}</td><td class="small">${perms.length ? esc(perms.join(', ')) : '<span class="muted">none</span>'}</td></tr>`;
+  });
+  return `<form class="card" id="serverroles">
+      <h2>Server roles</h2>
+      <p class="muted small">${r
+        ? 'Set up. Running it again remakes any of these roles that was deleted; the others are kept as they are.'
+        : `Makes ${esc(listOf(keys.map((key) => `@${names[key] ?? key}`)))}. A role with the same name that's already here is used instead, and roles already here are never changed.`}</p>
+      <div class="table-wrap"><table><thead><tr><th>Role</th><th>Permissions it's made with</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>
+      <p class="muted small">A new role only gets the permissions that both you and the bot have, so nobody can make a role stronger than they are; the reply says which were left out. @${esc(names.highStaff)}, @${esc(names.moderator)} and @${esc(names.staff)} go just below your highest role (for the server's owner, just below the lowest admin role).</p>
+      <div style="margin-top:14px">${autoAssignField(guild, r ? r.autoAssign : true)}</div>
+      ${ready ? '' : notYet('/setup roles')}
+      <button class="primary" type="submit"${ready ? '' : ' disabled'}>${r ? 'Save' : 'Set up roles'}</button>
+    </form>`;
+}
+
+function staffSectionCard(guild, me) {
+  const sr = guild.settings.serverRoles;
+  if (!sr) return '';
+  const s = sr.staffSection;
+  const ready = workerTakes(me, 'staff.setup');
+  // A section seen by one role that isn't simply the whole team was made for that role.
+  const team = teamRoleIds(guild);
+  const only = s?.roleIds?.length === 1 && !(team.length === 1 && team[0] === s.roleIds[0]) ? s.roleIds[0] : '';
+  const channelLabel = ([key, name]) => {
+    const id = s.channelIds?.[key];
+    if (!id) return `<span class="muted">${esc(name)} (deleted)</span>`;
+    const text = guild.channels.find((c) => c.id === id);
+    return esc(text ? `#${text.name}` : name);
+  };
+  const seenBy = (s?.roleIds ?? []).map((id) => roleById(guild, id)).filter(Boolean).map((role) => `@${role.name}`);
+  return `<form class="card" id="staffsection">
+      <h2>Staff section</h2>
+      ${s
+        ? `<p class="small">${s.categoryId ? 'The <b>Staff</b> category' : '<span class="muted">The Staff category (deleted)</span>'}: ${listOf(STAFF_CHANNELS.map(channelLabel))}.
+            Seen only by ${esc(listOf([...(seenBy.length ? seenBy : ['admins']), 'the bot']))}.${s.channelIds?.logs && s.channelIds.logs === guild.settings.logChannelId ? ' Bot logs go to #staff-bot-logs.' : ''}</p>
+          <p class="muted small">Setting it up again remakes anything that was deleted. Changing who sees a section that's already here needs Manage Channels and Manage Roles.</p>`
+        : `<p class="muted small">Makes a <b>Staff</b> category with ${esc(staffChannelList())}, seen only by your staff and the bot. Channels with those names in a Staff category are used instead. If the server has no log channel, #staff-bot-logs becomes it.</p>`}
+      <label class="field"><span>Seen by</span><select name="staffRoleId">${staffSeenByOptions(guild, only)}</select></label>
+      ${ready ? '' : notYet('/setup staff')}
+      <button class="primary" type="submit"${ready ? '' : ' disabled'}>${s ? 'Save' : 'Set up the staff section'}</button>
+    </form>`;
+}
+
+// Form pieces shared by Settings and the Setup tab's Full Setup. Field names are unique within each form.
+
+/**
+ * The ticket form. With a bot that has server roles, tickets have two roles: one handles open tickets, the
+ * other sees closed ones (the archive). In Full Setup (`full`), "none" means the roles setup's Moderator and
+ * High Staff when there are any.
+ */
+function ticketFields(guild, t, full = false) {
+  const types = t?.types?.length ? t.types : ['Report A Problem'];
+  const twoRoles = Boolean(guild.settings.serverRoles);
+  const names = roleNames(guild);
+  const roleOptions = (selected) => guild.roles.map((r) => option(r.id, `@${r.name}`, r.id === selected)).join('');
+  // A server set up before archive roles has no archiveRoleId at all: its archive follows the handling role.
+  const archiveSaved = Boolean(t) && Object.hasOwn(t, 'archiveRoleId');
+  // Settings: '=' keeps an archive that follows the handling role, and '' is admins only. Full Setup: '' is High
+  // Staff if there is one (else the archive isn't set, so it follows the handling role), and 'none' is admins only.
+  const archiveOptions = full
+    ? option('', `@${names.highStaff} from Roles, else the handling role`, !archiveSaved) + option('none', 'None: admins only', archiveSaved && !t.archiveRoleId)
+    : (t && !archiveSaved ? option('=', 'Same as the handling role', true) : '') + option('', 'None: admins only', archiveSaved && !t.archiveRoleId || !t);
+  const roles = twoRoles
+    ? `<label class="field"><span>Handles tickets</span><select name="staffRoleId">${option('', full ? `@${names.moderator} from Roles, else admins only` : 'None: admins only', !t?.staffRoleId)}${roleOptions(t?.staffRoleId)}</select>
+        <span class="muted small">Sees, claims and closes open tickets.</span></label>
+      <label class="field"><span>Sees closed tickets (archive)</span><select name="archiveRoleId">
+        ${archiveOptions}${roleOptions(archiveSaved ? t.archiveRoleId : null)}</select>
+        <span class="muted small">Reads closed tickets and can send anyone's transcript, and sees open tickets too. Anyone with Manage Server always can.</span></label>`
+    : `<label class="field"><span>Staff role</span><select name="staffRoleId">${option('', 'None: admins only', !t?.staffRoleId)}${roleOptions(t?.staffRoleId)}</select></label>`;
+  return `<label class="field"><span>Ticket types</span><textarea name="types" rows="4" spellcheck="false">${esc(types.join('\n'))}</textarea>
+      <span class="muted small">One per line, up to 25. Members pick one from the dropdown when they open a ticket.</span></label>
+    ${roles}
+    <label class="field"><span>Queue channel</span><select name="queueChannelId">${channelOptions(guild, t?.queueChannelId, 'None: claim inside each ticket')}</select>
+      <span class="muted small">Lists new tickets with their details, so pick a channel only staff can see.</span></label>
+    <label class="switch"><input type="checkbox" name="pingStaff"${t?.pingStaff ? ' checked' : ''}> Ping the ${twoRoles ? 'handling' : 'staff'} role for new tickets</label>`;
+}
+
+/** The ticket form's values. "Same as the handling role" leaves the archive role out, which keeps what the server has; Full Setup's 'none' goes as it is. */
 const readTicketFields = (f) => ({
   types: f.types.value.split('\n').map((line) => line.trim()).filter(Boolean),
   staffRoleId: f.staffRoleId.value || null,
   queueChannelId: f.queueChannelId.value || null,
   pingStaff: f.pingStaff.checked,
+  ...(f.archiveRoleId && f.archiveRoleId.value !== '=' ? { archiveRoleId: f.archiveRoleId.value || null } : {}),
 });
 
 const XP_FIELDS = [
@@ -797,6 +915,8 @@ export async function settings(main, ctx) {
         ${owner ? '' : `<p class="muted small" style="margin:0 0 10px">To turn statistics off for this server, email the bot's operator (Privacy Policy, section 7).</p>`}
         <button class="primary" type="submit">Save</button>
       </form>
+      ${serverRolesCard(guild, ctx.me)}
+      ${staffSectionCard(guild, ctx.me)}
       <form class="card" id="tickets">
         <h2>Tickets</h2>
         <p class="muted small">${t
@@ -829,10 +949,27 @@ export async function settings(main, ctx) {
     act(e.submitter, guildId, 'settings.update', payload, () => settings(main, ctx));
   });
 
+  main.querySelector('#serverroles')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    act(e.submitter, guildId, 'roles.setup', { autoAssign: Boolean(e.target.elements.autoAssign?.checked) }, () => settings(main, ctx));
+  });
+
+  main.querySelector('#staffsection')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    act(e.submitter, guildId, 'staff.setup', { staffRoleId: e.target.elements.staffRoleId.value || null }, () => settings(main, ctx));
+  });
+
   main.querySelector('#tickets').addEventListener('submit', (e) => {
     e.preventDefault();
     const payload = readTicketFields(e.target.elements);
-    const saved = t && { types: t.types?.length ? t.types : ['Report A Problem'], staffRoleId: t.staffRoleId ?? null, queueChannelId: t.queueChannelId ?? null, pingStaff: Boolean(t.pingStaff) };
+    const saved = t && {
+      types: t.types?.length ? t.types : ['Report A Problem'],
+      staffRoleId: t.staffRoleId ?? null,
+      queueChannelId: t.queueChannelId ?? null,
+      pingStaff: Boolean(t.pingStaff),
+      // An archive that follows the handling role differs from every choice but "Same as the handling role" (left out).
+      ...('archiveRoleId' in payload ? { archiveRoleId: Object.hasOwn(t, 'archiveRoleId') ? t.archiveRoleId ?? null : '=' } : {}),
+    };
     if (saved && JSON.stringify(saved) === JSON.stringify(payload)) return toast('Nothing changed.');
     act(e.submitter, guildId, 'tickets.setup', payload, () => settings(main, ctx));
   });
@@ -858,6 +995,8 @@ function dangerZone(guild) {
       <li>Deletes the server stats channels and their category.</li>
       <li>Deletes the temporary voice join channel. Channels in use disappear when they empty.</li>
       <li>Deletes the "Create A Ticket" channel and clears the ticket settings${open ? `. <b>Skipped while tickets are open (${num(open)} now)</b>` : ''}. Ticket channels and the archive are kept.</li>
+      ${guild.settings.serverRoles?.roles ? `<li>Keeps the server roles and everyone who has them${guild.settings.serverRoles.roles.autoAssign ? '. New members stop getting them automatically' : ''}.</li>` : ''}
+      ${guild.settings.serverRoles?.staffSection ? '<li>Keeps the staff section and its history.</li>' : ''}
       <li>Turns the log channel off. The channel and its messages are kept.</li>
       <li>Puts the level settings, reward roles and word filter back to their defaults. Everyone keeps their XP.</li>
       <li>Turns every raid protection off and ends any lockdown. Backups are kept.</li>
@@ -887,18 +1026,34 @@ function fullSetupForm(guild) {
   const off = (on) => (on ? '' : ' disabled');
   const offNote = (on) => (on ? '' : ' <span class="muted small">(off in the bot\'s .env)</span>');
   const statTypes = s.statChannels.types.filter((t) => !t.role);
+  const sr = s.serverRoles;
+  const names = roleNames(guild);
+  // Roles and the staff section run first, so tickets and the log channel can use them.
+  const roleParts = sr
+    ? `<div class="card"><h2>Roles</h2>
+        <label class="switch"><input type="checkbox" name="rolesOn" checked> Set up ${esc(listOf(Object.keys(sr.permissions ?? ROLE_NAMES).map((key) => `@${names[key] ?? key}`)))}</label>
+        ${autoAssignField(guild, true)}
+        <p class="muted small">Roles with these names that are already here are used, and never changed. A new one only gets the permissions you have yourself; Server roles in Settings shows what each can do.</p>
+      </div>
+      <div class="card"><h2>Staff section</h2>
+        <label class="switch"><input type="checkbox" name="staffOn" checked> Make a staff-only Staff category</label>
+        <p class="muted small">With ${esc(staffChannelList())}. Channels with those names in a Staff category are used instead.</p>
+        <label class="field"><span>Seen by</span><select name="staffSectionRoleId">${staffSeenByOptions(guild, '')}</select></label>
+      </div>`
+    : '';
   return `<form id="fullsetup" class="stack">
     <p class="muted small">Choose every part of this server's setup and run it in one go. Unlike <code>/setup full</code>, which uses the defaults, this lets you pick ticket types, which stats to show and more. Full setup runs <b>once per server</b>; after that it's locked until a Full Reset in the Danger Zone, and each part can still be changed on its own.</p>
     <div class="grid">
+      ${roleParts}
       <div class="card"><h2>Logs</h2>
         <label class="field"><span>Log channel</span><select name="logMode">
-          ${option('auto', 'Make a staff-only #bot-logs (or keep the current one)', true)}${option('off', 'Off')}
+          ${option('auto', sr ? 'Keep the current one, else #staff-bot-logs from the staff section, else a new staff-only #bot-logs' : 'Make a staff-only #bot-logs (or keep the current one)', true)}${option('off', 'Off')}
           <optgroup label="Use a channel">${guild.channels.map((c) => option(`ch:${c.id}`, `#${c.name}`)).join('')}</optgroup></select></label>
         <label class="switch"><input type="checkbox" name="wordFilter"${s.wordFilter ? ' checked' : ''}${off(f.wordFilter)}> Word filter${offNote(f.wordFilter)}</label>
       </div>
       <div class="card"><h2>Tickets</h2>
         <label class="switch"><input type="checkbox" name="ticketsOn" checked> Set up tickets</label>
-        ${ticketFields(guild, s.tickets)}
+        ${ticketFields(guild, s.tickets, true)}
       </div>
       <div class="card"><h2>Server stats</h2>
         <label class="switch"><input type="checkbox" name="statsOn"${f.statChannels ? ' checked' : ''}${off(f.statChannels)}> Show server stats${offNote(f.statChannels)}</label>
@@ -929,6 +1084,12 @@ function readFullSetup(form, guild) {
   const logMode = f.logMode.value;
   const statsOn = f.statsOn.checked && !f.statsOn.disabled;
   return {
+    ...(guild.settings.serverRoles
+      ? {
+          roles: f.rolesOn.checked ? { autoAssign: Boolean(f.autoAssign?.checked) } : false,
+          staff: f.staffOn.checked ? { staffRoleId: f.staffSectionRoleId.value || null } : false,
+        }
+      : {}),
     log: logMode.startsWith('ch:') ? { mode: 'channel', channelId: logMode.slice(3) } : { mode: logMode },
     wordFilter: f.wordFilter.checked,
     tickets: f.ticketsOn.checked ? readTicketFields(f) : false,

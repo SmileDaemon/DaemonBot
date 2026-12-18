@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { PermissionFlagsBits } from 'discord.js';
 import { latestBackup, restoreBackup, takeBackup } from '../features/backups.js';
-import { fullReset, runFullSetup, setUpTickets } from '../features/fullSetup.js';
+import { fullReset, rolesSummary, runFullSetup, setUpRoles, setUpStaff, setUpTickets, staffSummary } from '../features/fullSetup.js';
 import { endGuildSessions } from '../features/gameTracker.js';
 import { applyImport, cancelImport, previewImport, undoImport } from '../features/levelImport.js';
 import { levelSettings, MERGE_MODES, saveLevelSettings } from '../features/levels.js';
@@ -12,7 +12,7 @@ import { MAX_NAME, MAX_STATS, saveStatChannels, STAT_TYPES, statTypeOffered } fr
 import { BOT_NEEDS as TEMP_VOICE_NEEDS, removeTempVoice, setupTempVoice } from '../features/tempVoice.js';
 import { acceptTerms, declineTerms, LOCKED_MESSAGE, termsAccepted, termsLocked } from '../features/terms.js';
 import { transcriptFile, transcriptOf } from '../features/transcripts.js';
-import { changeStaffRole, parseTicketTypes } from '../features/tickets.js';
+import { archiveRoleOf, changeTicketRoles, parseTicketTypes } from '../features/tickets.js';
 import { endGuildVoice } from '../features/voiceTracker.js';
 import { parseWordList, SAVED_WORDS } from '../features/wordFilter.js';
 import { COLORS, logEvent } from '../utils/logging.js';
@@ -55,6 +55,16 @@ async function panelAuthor(guild, user) {
   return author;
 }
 
+/** Who made a panel change, for checks on what they could do themselves: 'owner' for the bot's owners, else their membership (null if they've left). */
+const actingMember = (guild, user) => (user.owner ? 'owner' : guild.members.fetch(user.id).catch(() => null));
+
+/** A role ID from the panel, or null for none; refused if the role is gone. */
+function optionalRole(guild, id) {
+  if (!id) return null;
+  if (typeof id !== 'string' || !guild.roles.cache.has(id)) refuse("That role doesn't exist anymore.");
+  return id;
+}
+
 /** Mentions in a setup step's result, made readable for the panel. */
 const readable = (guild, text) =>
   text
@@ -62,14 +72,14 @@ const readable = (guild, text) =>
     .replace(/<@&(\d+)>/g, (m, id) => (guild.roles.cache.get(id) ? `@${guild.roles.cache.get(id).name}` : m))
     .replaceAll('**', '');
 
-/** Ticket options from the panel, checked. */
+/** Ticket options from the panel, checked. archiveRoleId left out keeps the server's; 'none' is admins only. */
 function ticketPlan(guild, t) {
-  const staffRoleId = t.staffRoleId || null;
-  if (staffRoleId && !guild.roles.cache.has(staffRoleId)) refuse("The staff role doesn't exist anymore.");
+  const staffRoleId = optionalRole(guild, t.staffRoleId);
+  const archiveRoleId = !('archiveRoleId' in t) ? undefined : t.archiveRoleId === 'none' ? 'none' : optionalRole(guild, t.archiveRoleId);
   const queueChannelId = t.queueChannelId || null;
   if (queueChannelId) textChannel(guild, queueChannelId);
   if (!Array.isArray(t.types)) refuse('Ticket types are missing.');
-  return { staffRoleId, queueChannelId, pingStaff: Boolean(t.pingStaff && staffRoleId), types: parseTicketTypes(t.types.join('\n')) };
+  return { staffRoleId, archiveRoleId, queueChannelId, pingStaff: Boolean(t.pingStaff && staffRoleId), types: parseTicketTypes(t.types.join('\n')) };
 }
 
 const XP_LIMITS = { messageMin: ['Least XP per message', 1000], messageMax: ['Most XP per message', 1000], cooldownSeconds: ['Cooldown', 3600], voicePerMinute: ['Voice XP per minute', 1000] };
@@ -182,13 +192,20 @@ const HANDLERS = {
     const tickets = { ...config.tickets };
     const changes = [];
 
+    // The handling role and the archive role; none for either: admins only.
     if ('staffRoleId' in payload) {
-      const id = payload.staffRoleId || null; // none: admins only
-      if (id && !guild.roles.cache.has(id)) refuse("That role doesn't exist anymore.");
-      if (id !== (tickets.staffRoleId ?? null)) await changeStaffRole(guild, tickets.staffRoleId ?? null, id);
-      tickets.staffRoleId = id;
-      if (!id) tickets.pingStaff = false;
-      changes.push({ name: 'Staff role', value: id ? `<@&${id}>` : 'None (admins only)', inline: true });
+      tickets.staffRoleId = optionalRole(guild, payload.staffRoleId);
+      if (!tickets.staffRoleId) tickets.pingStaff = false;
+      changes.push({ name: 'Handled by', value: tickets.staffRoleId ? `<@&${tickets.staffRoleId}>` : 'Admins only', inline: true });
+    }
+    if ('archiveRoleId' in payload) {
+      tickets.archiveRoleId = optionalRole(guild, payload.archiveRoleId);
+      changes.push({ name: 'Closed tickets seen by', value: tickets.archiveRoleId ? `<@&${tickets.archiveRoleId}>` : 'Admins only', inline: true });
+    }
+    if ('staffRoleId' in payload || 'archiveRoleId' in payload) {
+      // A server from before archive roles keeps its archive with the old handling role until it picks one.
+      if (!Object.hasOwn(config.tickets, 'archiveRoleId') && !('archiveRoleId' in payload)) tickets.archiveRoleId = archiveRoleOf(config.tickets);
+      await changeTicketRoles(guild, config.tickets, tickets);
     }
     if ('queueChannelId' in payload) {
       const id = payload.queueChannelId || null;
@@ -241,7 +258,9 @@ const HANDLERS = {
   },
   // Makes the ticket section, or updates it (ticket types included). /setup tickets does the same in Discord.
   async 'tickets.setup'(guild, payload, user) {
-    const { channel } = await setUpTickets(guild, await panelAuthor(guild, user), ticketPlan(guild, payload));
+    const plan = ticketPlan(guild, payload);
+    // Here null is admins only already; 'none' (Full Setup's word for it) means the same.
+    const { channel } = await setUpTickets(guild, await panelAuthor(guild, user), { ...plan, archiveRoleId: plan.archiveRoleId === 'none' ? null : plan.archiveRoleId });
     return `Tickets saved. Members open them from the dropdown in #${channel.name}.`;
   },
 
@@ -275,12 +294,25 @@ const HANDLERS = {
     return message;
   },
 
+  // The Staff, Member and Bot roles, and whether new members get theirs. Run again to change that.
+  async 'roles.setup'(guild, { autoAssign }, user) {
+    const result = await setUpRoles(guild, await panelAuthor(guild, user), { autoAssign: Boolean(autoAssign), by: await actingMember(guild, user) });
+    return `Roles saved: ${readable(guild, rolesSummary(result))}.`;
+  },
+  // The Staff category and its channels, for the chosen role (or the Staff role). Becomes the log channel if there's none.
+  async 'staff.setup'(guild, { staffRoleId }, user) {
+    const result = await setUpStaff(guild, await panelAuthor(guild, user), { staffRoleId: optionalRole(guild, staffRoleId), by: await actingMember(guild, user), logs: true });
+    return `Staff section saved: ${readable(guild, staffSummary(result))}.`;
+  },
+
   // Every part at once, as chosen in the panel. Runs once per server; after that it's locked until setup.reset.
   async 'setup.full'(guild, payload, user) {
     const log = payload.log ?? { mode: 'auto' };
     if (!['auto', 'channel', 'off'].includes(log.mode)) refuse('Pick what to do about the log channel.');
     if (log.mode === 'channel') textChannel(guild, log.channelId);
     const plan = {
+      roles: payload.roles ? { autoAssign: Boolean(payload.roles.autoAssign) } : false,
+      staff: payload.staff ? { staffRoleId: optionalRole(guild, payload.staff.staffRoleId) } : false,
       log,
       wordFilter: Boolean(payload.wordFilter),
       tickets: payload.tickets ? ticketPlan(guild, payload.tickets) : false,
@@ -289,7 +321,7 @@ const HANDLERS = {
       levels: payload.levels ? levelPlan(guild, payload.levels) : undefined,
       security: Boolean(payload.security),
     };
-    const results = await runFullSetup(guild, await panelAuthor(guild, user), plan, 'panel');
+    const results = await runFullSetup(guild, await panelAuthor(guild, user), plan, 'panel', await actingMember(guild, user));
     const gaps = results.filter((r) => !r.ok).length;
     return `Full setup ${gaps ? `done, with ${gaps} gap${gaps === 1 ? '' : 's'}` : 'done'}. ` +
       results.map((r) => `${r.ok ? '✓' : '⚠'} ${r.name}: ${readable(guild, r.text)}`).join(' · ');
@@ -299,7 +331,7 @@ const HANDLERS = {
   async 'security.update'(guild, payload, user) {
     if (process.env.ENABLE_SECURITY !== 'true') refuse("Raid protection is turned off in the bot's .env.");
     const before = { ...(guildConfig.get(guild.id, {}).security?.modules ?? {}) };
-    const after = await saveSecuritySettings(guild, payload);
+    const after = await saveSecuritySettings(guild, payload, await actingMember(guild, user));
     const turned = Object.keys(MODULES).filter((k) => Boolean(before[k]) !== after.modules[k]);
     await logPanelChange(guild, user, 'Raid protection changed', [
       ...turned.map((k) => ({ name: MODULES[k].label, value: after.modules[k] ? 'On' : 'Off', inline: true })),

@@ -2,15 +2,13 @@ import { GatewayIntentBits } from 'discord.js';
 import { COLORS, logEvent } from '../utils/logging.js';
 import { refuse } from '../utils/refused.js';
 import { isOptedOut, levelImports } from '../utils/store.js';
-import { applyRewards, levelFromXp, levelSettings, levelsIn, MERGE_MODES, mergeXp, saveLevelsNow, storeXp, xpAtLevel } from './levels.js';
+import { applyRewards, levelFromXp, levelSettings, levelsIn, MAX_LEVEL, MAX_XP, MERGE_MODES, mergeXp, saveLevelsNow, storeXp, xpAtLevel } from './levels.js';
 
 // Levels brought over from another bot as a spreadsheet (CSV) export, from the control panel. The file is
 // previewed first (nothing changes), then applied; the latest import can be undone in one step. Members who
 // opted out, bots and people no longer in the server are skipped.
 
 const MAX_ROWS = 50_000;
-const MAX_LEVEL = 1000;
-const MAX_XP = 100_000_000; // as /levels setxp
 const PREVIEW_MS = 30 * 60_000;
 const ID = /^\d{17,20}$/;
 // Header names each column may have (case and spaces don't matter).
