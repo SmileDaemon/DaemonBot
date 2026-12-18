@@ -5,9 +5,16 @@
  *     npm run housekeeping -- --clean         also delete regenerable leftovers
  *     npm run housekeeping -- --clean --all   and the set-aside items (shelved Lavalink, local worker database...)
  *     npm run housekeeping -- --verbose       list every finding
+ *     npm run housekeeping -- --pending       also list the requests the Stop hook queued, and mark them done
  *
  * It also runs by itself after a successful `npm run sweep`, `npm run deploy`
  * and `npm run legal` (the npm post-scripts).
+ *
+ * On a PC where the Stop hook (scripts/housekeeping_hook.js) is set up, it also
+ * says what changed since its last run, which housekeeping requests are waiting,
+ * which files more than one session changed in the last day, and which decisions
+ * are waiting for the user, all kept in .claude/housekeeping/ (never in git,
+ * never on the VM).
  *
  * The sweep (scripts/sweep.js) asks "is anything broken?" and fails the push if
  * so. This asks the other question, the way the Library's `python -m library
@@ -20,7 +27,8 @@
  *            written twice, packages nothing imports, panel CSS classes no page
  *            uses. (Unused exports are the sweep's job.)
  *   files    regenerable leftovers: the worker's bundles, Lavalink's logs and jar
- *            while music is shelved, data files no store reads.
+ *            while music is shelved, data files no store reads; a local terms or
+ *            privacy page older than its Markdown, which --clean rebuilds instead.
  *   data     what data/ says, checked against what PRIVACY.md promises: opted-out
  *            members still counted, daily counts and transcripts past 30 days, tickets left open.
  *   config   places two files must agree: the worker the site talks to vs. the one
@@ -31,16 +39,25 @@
  * anything a running Lavalink or `wrangler dev` has open.
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { appendFileSync, existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import { dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { buildLegal } from './build-legal.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const args = new Set(process.argv.slice(2));
 const CLEAN = args.has('--clean');
 const ALL = args.has('--all');
 const VERBOSE = args.has('--verbose') || args.has('-v');
+const PENDING = args.has('--pending');
+
+const STATE_DIR = join(ROOT, '.claude', 'housekeeping');
+const LAST = join(STATE_DIR, 'last.json');
+const REQUESTS = join(STATE_DIR, 'requests.jsonl');
+const DONE = join(STATE_DIR, 'done.jsonl');
+const DECISIONS = join(STATE_DIR, 'decisions.json'); // kept by the housekeeping session: open and answered decisions
+const ASKED = join(STATE_DIR, 'decisions.jsonl'); // what the hook caught project sessions asking
 
 const CODE_DIRS = ['src', 'panel', 'worker/src', 'scripts'];
 const MIN_DUPLICATE_LINES = 12;
@@ -291,12 +308,17 @@ async function checkFiles() {
     }
   }
 
-  // Terms and privacy pages are built in CI; local copies only feed the local preview.
-  for (const [page, source] of [['panel/terms.html', 'TERMS.md'], ['panel/privacy.html', 'PRIVACY.md']]) {
+  // Terms and privacy pages are built in CI; local copies only feed the local preview. --clean rebuilds a
+  // stale copy instead of deleting it, so a running preview never loses its Terms page.
+  const stale = [['panel/terms.html', 'TERMS.md'], ['panel/privacy.html', 'PRIVACY.md']].filter(([page, source]) => {
     const path = join(ROOT, page);
-    if (existsSync(path) && statSync(path).mtimeMs < statSync(join(ROOT, source)).mtimeMs) {
-      add('files', 'built page older than its source', page, `${source} changed since; npm run legal rebuilds it`, path);
-    }
+    return existsSync(path) && statSync(path).mtimeMs < statSync(join(ROOT, source)).mtimeMs;
+  });
+  if (stale.length && CLEAN) {
+    buildLegal();
+    console.log(`Rebuilt ${stale.map(([page]) => page).join(' and ')} from the current Markdown.`);
+  } else {
+    for (const [page, source] of stale) add('files', 'built page older than its source', page, `${source} changed since; --clean or npm run legal rebuilds it`);
   }
 }
 
@@ -379,7 +401,8 @@ function checkConfig() {
   if (env.size) {
     const panelUrl = (env.get('PANEL_URL') ?? '').replace(/\/$/, '');
     if (panelUrl && deployedApi && panelUrl !== deployedApi && !/localhost|127\.0\.0\.1/.test(panelUrl)) {
-      add('config', 'the bot syncs with a different worker than the site uses', '.env PANEL_URL', `${panelUrl} vs panel/config.js ${deployedApi}`);
+      // Read from this copy's .env: on this PC it's the local copy, and the live bot on the VM has its own.
+      add('config', 'this copy of the bot syncs with a different worker than the site uses', '.env PANEL_URL', `${panelUrl} vs panel/config.js ${deployedApi} (only this machine's .env; set it to the site's worker, or to localhost for a local one)`);
     }
     if (panelUrl && !env.get('PANEL_SECRET')) add('config', 'PANEL_URL set without PANEL_SECRET', '.env', 'the worker refuses the bot without it');
     const clientId = env.get('CLIENT_ID');
@@ -477,5 +500,71 @@ if (!findings.length) {
 } else if (deletable.length) {
   console.log(`\n--clean would delete ${now.length} item(s), ${mb(now.reduce((s, f) => s + f.size, 0))}`
     + `${aside.length ? `; --clean --all another ${aside.length}, ${mb(aside.reduce((s, f) => s + f.size, 0))}` : ''}. Code, settings and data records are never changed.`);
+}
+
+// What changed since the last run, and the requests the Stop hook queued. Only
+// where the hook is set up: .claude/housekeeping/ is never created here.
+if (existsSync(STATE_DIR)) {
+  const counts = Object.fromEntries(Object.keys(TITLES).map((area) => [area, findings.filter((f) => f.area === area).length]));
+  const last = readJson(LAST);
+  if (last?.counts) {
+    const moved = Object.keys(counts).filter((a) => last.counts[a] !== counts[a]).map((a) => `${a} ${last.counts[a] ?? 0} -> ${counts[a]}`);
+    console.log(`\nSince the last run (${last.at}): ${moved.length ? moved.join(', ') : 'no change in the counts'}.`);
+  }
+  const queued = existsSync(REQUESTS) ? read(REQUESTS).split('\n').filter(Boolean) : [];
+  if (!queued.length) {
+    console.log('No housekeeping requests queued.');
+  } else {
+    console.log(`${queued.length} housekeeping request(s) queued by the Stop hook${PENDING ? ' (this run covers them):' : '; --pending lists them and marks them done.'}`);
+    if (PENDING) {
+      for (const line of queued) {
+        try {
+          const r = JSON.parse(line);
+          console.log(`  ${r.at}  ${(r.session || '?').slice(0, 8)}: ${r.changes.join('; ')}${r.policy?.length ? '  [terms/privacy]' : ''}`);
+        } catch {
+          console.log(`  (unreadable) ${line.slice(0, 120)}`);
+        }
+      }
+    }
+  }
+
+  // Files more than one session changed in the last day: where sessions can override each other.
+  const jsonl = (path) => (existsSync(path) ? read(path).split('\n').filter(Boolean).flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } }) : []);
+  const recent = [...jsonl(DONE), ...jsonl(REQUESTS)].filter((r) => r.ts > Date.now() - DAY && r.files?.length);
+  const bySession = new Map();
+  for (const r of recent) for (const f of r.files) bySession.set(f, new Set([...(bySession.get(f) ?? []), r.title || (r.session || '?').slice(0, 8)]));
+  const shared = [...bySession].filter(([, who]) => who.size > 1);
+  if (shared.length) {
+    const git = spawnSync('git', ['status', '--porcelain'], { cwd: ROOT, encoding: 'utf8' });
+    const dirty = new Set((git.stdout || '').split('\n').filter(Boolean).map((l) => l.slice(3).replace(/^"|"$/g, '')));
+    console.log(`\n${shared.length} file(s) more than one session changed in the last day (check neither undid the other's work):`);
+    for (const [f, who] of shared) console.log(`  ${f}  ${[...who].join(', ')}${dirty.has(f) ? '  (uncommitted)' : ''}`);
+  }
+
+  // Decisions waiting for the user, and questions the hook caught that aren't filed yet.
+  const open = (readJson(DECISIONS) ?? []).filter((d) => d.status !== 'answered');
+  const caught = jsonl(ASKED);
+  if (open.length) console.log(`\n${open.length} decision(s) waiting for the user (.claude/housekeeping/decisions.json):`);
+  for (const d of open) console.log(`  ${d.id ?? '?'}  ${d.from ?? '?'}: ${d.question}`);
+  if (caught.length) {
+    console.log(`${caught.length} question(s) the hook caught project sessions asking${PENDING ? ' (file any real decision in decisions.json):' : '; --pending lists them.'}`);
+    if (PENDING) for (const q of caught) console.log(`  ${q.at}  ${q.title || (q.session || '?').slice(0, 8)} (${q.via}): ${q.question}`);
+  }
+
+  writeFileSync(LAST, JSON.stringify({ at: new Date().toLocaleString(), counts }, null, 1));
+  if (PENDING && caught.length) {
+    appendFileSync(DONE, `${caught.map((q) => JSON.stringify({ ...q, kind: 'question', filed: new Date().toLocaleString() })).join('\n')}\n`);
+    const rest = jsonl(ASKED).slice(caught.length);
+    if (rest.length) writeFileSync(ASKED, `${rest.map((q) => JSON.stringify(q)).join('\n')}\n`);
+    else rmSync(ASKED);
+  }
+  if (PENDING && queued.length) {
+    const swept = new Date().toLocaleString();
+    appendFileSync(DONE, `${queued.map((l) => l.replace(/\}$/, `,"swept":"${swept}"}`)).join('\n')}\n`);
+    // keep anything the hook queued while this ran
+    const rest = read(REQUESTS).split('\n').filter(Boolean).slice(queued.length);
+    if (rest.length) writeFileSync(REQUESTS, `${rest.join('\n')}\n`);
+    else rmSync(REQUESTS);
+  }
 }
 console.log();

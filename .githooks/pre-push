@@ -7,9 +7,15 @@
 #
 # Override for a deliberate exception:
 #     ALLOW_DESTRUCTIVE=1 git push
+#
+# It also holds pushes while the security review has a flaw open (sent to a
+# session and not yet confirmed fixed): a push to main goes live on the VM and
+# the site. Only the user lifts that hold:
+#     ALLOW_SECURITY_HOLD=1 git push
 
 REPO_ROOT=$(git rev-parse --show-toplevel)
 ZERO=$(git hash-object --stdin </dev/null | tr '0-9a-f' '0')
+PUSHING=
 
 fail() {
     echo ""
@@ -27,6 +33,7 @@ while read -r _local_ref local_sha remote_ref _remote_sha; do
         [ -n "$ALLOW_DESTRUCTIVE" ] || fail "this would DELETE the remote branch $remote_ref."
         continue
     fi
+    PUSHING=1
 
     [ -n "$ALLOW_DESTRUCTIVE" ] && continue
 
@@ -45,5 +52,19 @@ while read -r _local_ref local_sha remote_ref _remote_sha; do
         echo "pre-push: sweep OK."
     fi
 done
+
+if [ -n "$PUSHING" ] && [ -z "$ALLOW_SECURITY_HOLD" ] && [ -f "$REPO_ROOT/scripts/security_watch.js" ] && command -v node >/dev/null 2>&1; then
+    if ! held=$(node "$REPO_ROOT/scripts/security_watch.js" gate 2>&1); then
+        echo ""
+        echo "  PUSH BLOCKED: the security review has a flaw open, and a push goes live."
+        echo "$held"
+        echo ""
+        echo "  Apply the fix routine_Security sent you, report \"<id> fixed\" (CLAUDE.local.md,"
+        echo "  Security review), and push once it confirms. Only the user can push past this:"
+        echo "      ALLOW_SECURITY_HOLD=1 git push"
+        echo ""
+        exit 1
+    fi
+fi
 
 exit 0

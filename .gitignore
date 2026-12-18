@@ -7,6 +7,8 @@ worker/node_modules/
 worker/.wrangler/
 worker/.dev.vars
 *.psd
+# The housekeeping Stop hook's state and session list (scripts/housekeeping_hook.js)
+.claude/housekeeping/
 # Generated from TERMS.md and PRIVACY.md by scripts/build-legal.js
 panel/terms.html
 panel/privacy.html

@@ -92,7 +92,7 @@ npm run sweep
 It needs only Node and never contacts Discord. It prints OK or FAIL for each check and exits non-zero if anything fails. It checks:
 
 - **the code:** every file parses; every import points at a file that exists, and every name imported is one that file exports; every export is used somewhere (these are candidates to review, not verdicts); every command file exports `{ data, execute }`, builds a valid definition and has a name of its own; every button and form custom ID names a command with a `handleButton` / `handleModal`; no `debugger`, `console.debug` or TODO left in `src/`; no stray control characters.
-- **the settings and the docs:** every `process.env` setting the code reads is in `.env.example`, and the reverse; your `.env` (if there is one) has a token, an application ID and every setting; `lavalink/application.yml` and `.env.example` agree on the port and password; every command appears in the README; every npm script and every relative link in the docs points at a file that exists.
+- **the settings and the docs:** every `process.env` setting the code reads is in `.env.example`, and the reverse; your `.env` (if there is one) has a token, an application ID and every setting (`DISCORD_TOKEN=` may be left empty on a machine that doesn't run the bot); `lavalink/application.yml` and `.env.example` agree on the port and password; every command appears in the README; every npm script and every relative link in the docs points at a file that exists.
 - **the data:** every file in `data/` is valid JSON and filed under server IDs; each word list names each entry once and blocks no ordinary word (raccoon, Scunthorpe, Japanese, retardant, and so on).
 - **the control panel:** the worker, the bot and the site agree on which changes the panel can make; no secret is written in `worker/wrangler.toml`; the site points at an `https` worker.
 - **safety:** no bot token and no personal email address in any file outside `.env`; `.gitignore` keeps `.env`, `data/` and `node_modules/` out of git.
@@ -117,7 +117,7 @@ npm run housekeeping
 It runs by itself after a successful `npm run sweep`, `npm run deploy` and `npm run legal`. It never fails a run: everything it lists is a candidate to review, not a verdict. It reports:
 
 - **code** (never changed): top-level functions and constants nothing uses, imports a file never reads, function bodies written twice, packages nothing imports or that aren't installed, and panel styles no page uses.
-- **files:** the worker's `wrangler dev` bundles, Lavalink's logs and jar while music is shelved, data files no store reads, and a saved word list identical to the repo's (while it exists, edits to `filter-words.txt` do nothing).
+- **files:** the worker's `wrangler dev` bundles, Lavalink's logs and jar while music is shelved, data files no store reads, a saved word list identical to the repo's (while it exists, edits to `filter-words.txt` do nothing), and local copies of the terms and privacy pages older than their Markdown (`--clean` rebuilds those instead of deleting them).
 - **the bot's data**, against what [PRIVACY.md](PRIVACY.md) promises: opted-out members still counted anywhere, daily message counts older than 30 days, ticket transcripts kept (or set to be kept) past 30 days, tickets open for 30+ days. The live data is on the VM, so run it there too (`cd DaemonBot && npm run housekeeping`); it says when `data/` on this PC is an old copy.
 - **configuration:** the worker the bot syncs with vs. the one the site uses, the application ID in `.env` vs. `worker/wrangler.toml`, the Pages address vs. the git remote, `DEV_GUILD_ID` left set, settings in `.env` nothing reads, worker migrations out of sequence, placeholders left in the legal pages, and branches or stashes already done with.
 
@@ -128,6 +128,16 @@ npm run housekeeping -- --clean
 ```
 
 Add `--all` to also delete the set-aside items (`Lavalink.jar`, the panel's local test database, orphaned data files). Nothing a running Lavalink or `wrangler dev` has open is touched, and code, settings and data records are never changed. When a new kind of leftover or drift turns up, add a check for it to the script; when a check keeps reporting something that's fine, tune it rather than living with it.
+
+### Housekeeping requests from Claude sessions
+
+When several Claude Code sessions work on the bot at once, one of them does the housekeeping for all of them. `scripts/housekeeping_hook.js` is a Stop hook. At the end of each turn, it reads that conversation's own transcript, and if the turn edited files, committed, pushed or deployed, it asks the conversation to send the housekeeping session a request. It also queues the request in `.claude/housekeeping/requests.jsonl`. The housekeeping session then runs:
+
+```bash
+npm run housekeeping -- --pending
+```
+
+That lists the queued requests, marks them done, and says what changed since the last run. The hook is registered in `.claude/settings.local.json`. The session ids it sends to are in `.claude/housekeeping/sessions.json`. Neither is in git, so a fresh copy of the project runs no hook until both are set up.
 
 ## Control panel
 
@@ -226,6 +236,14 @@ To push a deliberate exception:
 ```bash
 ALLOW_DESTRUCTIVE=1 git push
 ```
+
+It also holds every push while the security review has a flaw open (see below), because a push to `main` goes live on the VM and the site. Only you lift that hold, with `ALLOW_SECURITY_HOLD=1 git push`.
+
+### Security review
+
+The **routine_Security** Claude session reviews finished changes for security flaws every half hour, the way the media streamer's does. [`scripts/security_watch.js`](scripts/security_watch.js)` check` compares the code (the bot, the worker, the panel, the deploy files, the scripts, CI and the package files; never `.env`, `data/` or anything else git ignores) with the last-reviewed copy in `.claude/housekeeping/security/baseline/`, and the run stops there if nothing changed. Once the session that made a change has finished, it reviews the change, writes a corrected version in `.claude/housekeeping/security/fixes/`, and sends it to that session, which applies it. It never edits the code itself. `findings.json` in that folder tracks each flaw until it's confirmed fixed, and the pre-push hook holds pushes while one is open. A flaw in older code goes to whichever session owns that code now. The folder is kept out of git, since the repository is public.
+
+The review instructions are the `daemonbot-security` task in Claude's scheduled tasks (`~/.claude/scheduled-tasks/daemonbot-security/SKILL.md`), which the session runs every half hour with `/loop 30m`. Any session can also ask it to look at something before a push.
 
 ### Backups
 

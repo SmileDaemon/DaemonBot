@@ -261,7 +261,10 @@ function sweepSettings(commands) {
   // Your own .env only matters on this machine, so the pre-push hook skips it (SWEEP_SKIP_ENV=1).
   if (existsSync(envPath) && !process.env.SWEEP_SKIP_ENV) {
     const env = envKeys(envPath);
-    const bad = ['DISCORD_TOKEN', 'CLIENT_ID'].filter((k) => !env.get(k));
+    // DISCORD_TOKEN may be left empty on purpose on a machine that doesn't run the bot (only the VM does),
+    // so the token isn't stored where it isn't needed; only a missing line counts.
+    const bad = ['CLIENT_ID'].filter((k) => !env.get(k));
+    if (!env.has('DISCORD_TOKEN')) bad.unshift('DISCORD_TOKEN');
     bad.push(...[...example.keys()].filter((k) => !env.has(k)).map((k) => `${k} is missing (the default applies)`));
     check('.env has a token, an application ID and every setting', bad, 'Compare it with .env.example.');
   }
