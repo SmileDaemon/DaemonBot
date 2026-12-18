@@ -72,7 +72,7 @@ We do not sell personal information, use it for advertising, or share it with da
 
 - **Server administrators:** members with Manage Server or Administrator can see the information in Sections 2.1 and 2.2 for their own Server only, through the Panel and the Server's log channel. They cannot see anything recorded in other Servers, including a member's game or voice time there.
 - **The operator:** we can see the information for every Server the Bot is in.
-- **Moderators and staff:** anyone who can read a Server's log channel can see the entries posted there. Ticket staff can view and export ticket transcripts, and members can export transcripts of their own tickets.
+- **Moderators and staff:** anyone who can read a Server's log channel can see the entries posted there. Staff who handle tickets can see open ones. Closed tickets, and transcripts of other members' tickets, are open only to the Server's administrators and the role it chooses for its ticket archive. Members can read and export transcripts of their own tickets.
 - **Other members:** everyone in a Server can see members' levels and rank in that Server.
 
 ## 5. Service providers
