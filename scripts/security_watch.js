@@ -43,6 +43,23 @@ const read = (p) => { try { return readFileSync(p); } catch { return null; } };
 // Line endings don't count as a change: the repository stores LF, editors on Windows may write CRLF.
 const sha = (b) => b && createHash('sha256').update(b.toString('latin1').replace(/\r\n/g, '\n')).digest('hex');
 const put = (from, to) => { mkdirSync(dirname(to), { recursive: true }); copyFileSync(from, to); };
+// Windows can refuse a delete for a moment (EPERM, EBUSY) while something has the file open, such as a
+// virus scan or the search indexer, so retry for about 4 s. (rmSync's own maxRetries skips EPERM in Node 24.)
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+function wipe(p) {
+  for (let i = 1; ; i++) {
+    try { return rmSync(p, { recursive: true, force: true }); } catch (err) {
+      if (i > 5 || !['EPERM', 'EBUSY', 'ENOTEMPTY'].includes(err.code)) throw err;
+      pause(250 * i);
+    }
+  }
+}
+// The review is over once taken.json is gone. Remove it first, so a review/ folder that won't delete
+// is only clutter (the next take clears it), never a review that `done` would promote a second time.
+function endReview() {
+  rmSync(TAKEN, { force: true });
+  try { wipe(REVIEW); } catch (err) { console.warn(`Couldn't remove ${REVIEW} (${err.code}); it's left over, and the next take clears it.`); }
+}
 const json = (p, fallback) => { const b = read(p); return b ? JSON.parse(b) : fallback; };
 
 function git(args, input) {
@@ -138,30 +155,39 @@ if (cmd === 'gate') {
   if (busy(taken())) { console.log('BUSY'); process.exit(1); }
   const ok = changed(), bad = files.filter((f) => !ok.includes(f));
   if (!files.length || bad.length) { console.error('Not an unreviewed file: ' + (bad.join(', ') || '(none named)')); process.exit(1); }
-  rmSync(REVIEW, { recursive: true, force: true });
+  wipe(REVIEW);
   mkdirSync(FROZEN, { recursive: true });
   let diff = '';
+  const gone = files.filter((f) => !existsSync(abs(f))); // deleted: `done` removes their baseline copies
   for (const f of files) {
-    if (existsSync(abs(f))) put(abs(f), join(FROZEN, f));
+    if (!gone.includes(f)) put(abs(f), join(FROZEN, f));
     const a = `baseline/${f}`, b = `review/after/${f}`;
     const r = spawnSync('git', ['diff', '--no-index', '--no-color', '-U12', '--', existsSync(join(DIR, a)) ? a : '/dev/null', existsSync(join(DIR, b)) ? b : '/dev/null'],
       { cwd: DIR, encoding: 'utf8', maxBuffer: 64 << 20 });
-    if (r.error || r.status > 1) { rmSync(REVIEW, { recursive: true, force: true }); console.error(`diff failed for ${f}: ${r.error || r.stderr}`); process.exit(1); }
+    if (r.error || r.status > 1) { wipe(REVIEW); console.error(`diff failed for ${f}: ${r.error || r.stderr}`); process.exit(1); }
     diff += `\n##### ${f}\n` + r.stdout;
   }
   writeFileSync(join(REVIEW, 'changes.diff'), diff);
-  writeFileSync(TAKEN, JSON.stringify({ at: Date.now(), files }));
+  writeFileSync(TAKEN, JSON.stringify({ at: Date.now(), files, gone }));
   console.log(`Frozen ${files.length} file(s). Diff: ${join(REVIEW, 'changes.diff')}; full copies: ${FROZEN}`);
 } else if (cmd === 'done') {
   const t = taken(); if (!t) { console.error('Nothing is being reviewed.'); process.exit(1); }
+  // A frozen copy that's missing is a deletion only if the file was gone when taken. (Reviews taken before
+  // `gone` was recorded: only if it's gone from the working tree too.) Otherwise the copy was lost, say
+  // by a cleanup that failed partway: keep the baseline, so the file shows up as unreviewed again.
+  const gone = new Set(t.gone ?? t.files.filter((f) => !existsSync(abs(f))));
+  const lost = [];
   for (const f of t.files) {
     const b = join(FROZEN, f);
-    if (existsSync(b)) put(b, join(BASE, f)); else rmSync(join(BASE, f), { force: true });
+    if (existsSync(b)) put(b, join(BASE, f));
+    else if (gone.has(f)) rmSync(join(BASE, f), { force: true });
+    else lost.push(f);
   }
-  rmSync(REVIEW, { recursive: true, force: true });
-  console.log(`Reviewed ${t.files.length} file(s).`);
+  endReview();
+  console.log(`Reviewed ${t.files.length - lost.length} file(s).`);
+  if (lost.length) console.warn(`No frozen copy of ${lost.join(', ')}: baseline left as it was (check lists any that still differ).`);
 } else if (cmd === 'cancel') {
-  rmSync(REVIEW, { recursive: true, force: true });
+  endReview();
   console.log('Review dropped.');
 } else {
   console.error('Unknown command: ' + cmd); process.exit(1);
