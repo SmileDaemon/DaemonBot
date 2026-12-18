@@ -112,22 +112,42 @@ const RESTORABLE = new Set([ChannelType.GuildCategory, ChannelType.GuildText, Ch
 
 /**
  * Makes again the roles and channels from the latest backup that are gone, with their permissions. Categories
- * come first so channels go back into them. Returns { roles, channels, failed } counts.
+ * come first so channels go back into them. `by` is who asked: a GuildMember, or 'owner' for the bot's owners.
+ * The server's owner and the bot's owners get everything back. Anyone else gets back only permissions they have
+ * themselves, and the roles go just below their highest role: Discord wouldn't let them make a role stronger than
+ * they are, so a restore mustn't either (the same rule as setting up new roles).
+ * Returns { roles, channels, failed, limited } counts; `limited` roles came back with fewer permissions.
  */
-export async function restoreBackup(guild) {
+export async function restoreBackup(guild, by = null) {
   const backup = latestBackup(guild.id);
   if (!backup) return null;
   const gone = missing(guild, backup);
   const newIds = new Map(); // backed-up ID -> the ID of what was made in its place
   const id = (old) => newIds.get(old) ?? old;
-  const result = { roles: 0, channels: 0, failed: 0 };
+  const result = { roles: 0, channels: 0, failed: 0, limited: 0 };
   const reason = 'Restored from backup';
 
-  for (const r of gone.roles.sort((a, b) => b.position - a.position)) {
+  const unlimited = by === 'owner' || (Boolean(by) && by.id === guild.ownerId);
+  const theirs = unlimited ? null : (by?.permissions?.bitfield ?? 0n);
+  /** What the restore may give: what the bot can, and for anyone but an owner, only what they have too. */
+  const allowed = (bits) => {
+    const bot = grantable(guild, bits);
+    return theirs === null ? bot : new PermissionsBitField(bot.bitfield & theirs);
+  };
+  // Just below whoever asked (never at or above the bot), so nobody under them with Manage Roles can take the roles.
+  const top = guild.members.me.roles.highest.position;
+  const ceiling = unlimited || !by?.roles?.highest ? null : Math.min(by.roles.highest.position, top) - 1;
+  const place = ceiling !== null && ceiling >= 1;
+
+  // Lowest first when each goes just below the asker, so the highest ends up on top, as it was.
+  for (const r of gone.roles.sort((a, b) => (place ? a.position - b.position : b.position - a.position))) {
     try {
-      const role = await guild.roles.create({ name: r.name, color: r.color, hoist: r.hoist, mentionable: r.mentionable, permissions: grantable(guild, r.permissions), reason });
+      const permissions = allowed(r.permissions);
+      const role = await guild.roles.create({ name: r.name, color: r.color, hoist: r.hoist, mentionable: r.mentionable, permissions, reason });
       newIds.set(r.id, role.id);
       result.roles += 1;
+      if (permissions.bitfield !== grantable(guild, r.permissions).bitfield) result.limited += 1;
+      if (place) await role.setPosition(ceiling, { reason });
     } catch {
       result.failed += 1;
     }
@@ -139,7 +159,7 @@ export async function restoreBackup(guild) {
     const overwrites = (allowMembers) =>
       c.overwrites
         .filter((o) => allowMembers || o.type === 0)
-        .map((o) => ({ id: id(o.id), type: o.type, allow: grantable(guild, o.allow), deny: grantable(guild, o.deny) }))
+        .map((o) => ({ id: id(o.id), type: o.type, allow: allowed(o.allow), deny: grantable(guild, o.deny) }))
         .filter((o) => o.type === 1 || guild.roles.cache.has(o.id));
     const options = {
       name: c.name,

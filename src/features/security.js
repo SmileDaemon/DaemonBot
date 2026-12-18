@@ -11,6 +11,7 @@ import {
   PermissionFlagsBits,
   time,
 } from 'discord.js';
+import { createHash } from 'node:crypto';
 import { COLORS, logEvent } from '../utils/logging.js';
 import { canGiveRole } from '../utils/moderation.js';
 import { refuse } from '../utils/refused.js';
@@ -147,6 +148,37 @@ function checkGateOptions(guild, options, by, current) {
   if (channel?.type !== ChannelType.GuildText) refuse('Pick a text channel for the Verify button.');
   if (!channel.permissionsFor(guild.members.me).has([P.ViewChannel, P.SendMessages, P.EmbedLinks])) refuse(`I need View Channel, Send Messages and Embed Links in #${channel.name}.`);
   return { mode: 'manual', roleId: role.id, channelId: channel.id };
+}
+
+/** Whether any raid protection is switched on in this server. */
+export const protectionOn = (guildId) => Object.values(securitySettings(guildId).modules).some(Boolean);
+
+// Which way each limit loosens protection: 1 when a higher value is looser, -1 when a lower one is.
+const LOOSER = { joinCount: 1, joinSeconds: -1, raidMinutes: -1, accountAgeDays: -1, floodCount: 1, floodSeconds: -1, duplicateChannels: 1, mentionLimit: 1, nukeCount: 1, nukeSeconds: -1 };
+const CLEANUP_STRENGTH = { ask: 0, kick: 1, ban: 2 };
+
+/**
+ * What a change from the control panel would weaken: switching a protection off, loosening a limit, or trusting
+ * more roles or members. Anti-nuke is there to stop staff accounts that go rogue or are taken over, and anyone
+ * who can manage the server could otherwise switch it off first, so these are for the server's owner (and the
+ * bot's owners). Switching protections on and tightening them stay open to everyone who manages the server.
+ */
+export function weakensSecurity(guild, changes) {
+  const current = securitySettings(guild.id);
+  const what = [];
+  if (Object.entries(changes.modules ?? {}).some(([key, value]) => current.modules[key] && !value)) what.push('switch protections off');
+  const looser = Object.entries(changes.limits ?? {}).some(([key, value]) => {
+    if (key === 'cleanup') return (CLEANUP_STRENGTH[value] ?? 0) < (CLEANUP_STRENGTH[current.limits.cleanup] ?? 0);
+    const n = Number(value);
+    return Object.hasOwn(LOOSER, key) && Number.isFinite(n) && (n - current.limits[key]) * LOOSER[key] > 0;
+  });
+  if (looser) what.push('loosen the limits');
+  if (changes.trusted) {
+    const roles = (changes.trusted.roles ?? []).filter((id) => guild.roles.cache.has(id) && !current.trusted.roles.includes(id));
+    const users = (changes.trusted.users ?? []).map((id) => String(id).trim()).filter((id) => /^\d{17,20}$/.test(id) && !current.trusted.users.includes(id));
+    if (roles.length || users.length) what.push('trust more roles or members');
+  }
+  return what;
 }
 
 /** Checks and applies changes from the control panel: modules, limits, trusted roles and members, and the join gate's setup. */
@@ -467,7 +499,16 @@ async function closeGate(guild, gate) {
 //   Messages: floods, mass mentions, invites and scam links
 // ---------------------------------------------------------------------------
 
-const recentMessages = new Map(); // `${guildId}:${userId}` -> [{ at, channelId, content, message }]
+// Each member's messages from the last DUPLICATE_WINDOW_MS, for the flood guard: `${guildId}:${userId}` ->
+// [{ at, channelId, messageId, text }]. `text` is a short fingerprint of the message, for spotting the same one
+// posted in several channels; the messages themselves aren't kept. Members who go quiet are forgotten each minute.
+const DUPLICATE_WINDOW_MS = 30_000;
+const recentMessages = new Map();
+const fingerprint = (content) => (content ? createHash('sha256').update(content).digest('base64url').slice(0, 16) : null);
+
+function forgetQuietMembers(now = Date.now()) {
+  for (const [key, list] of recentMessages) if (!list.some((m) => now - m.at < DUPLICATE_WINDOW_MS)) recentMessages.delete(key);
+}
 const INVITE = /(?:discord(?:app)?\.com\/invite|discord\.gg|dsc\.gg)\/([\w-]+)/gi;
 // Lookalikes of Discord and Steam, and the usual "free Nitro" bait.
 const SCAM = [
@@ -527,13 +568,16 @@ async function onMessage(message) {
   if (modules.flood) {
     const key = `${guild.id}:${message.author.id}`;
     const now = Date.now();
-    const list = [...(recentMessages.get(key) ?? []).filter((m) => now - m.at < 30_000), { at: now, channelId: message.channelId, content: message.content, message }];
+    const text = fingerprint(message.content);
+    const list = [...(recentMessages.get(key) ?? []).filter((m) => now - m.at < DUPLICATE_WINDOW_MS), { at: now, channelId: message.channelId, messageId: message.id, text }];
     recentMessages.set(key, list);
     const fast = list.filter((m) => now - m.at < limits.floodSeconds * 1000).length >= limits.floodCount;
-    const same = message.content && new Set(list.filter((m) => m.content === message.content).map((m) => m.channelId)).size >= limits.duplicateChannels;
+    const same = Boolean(text) && new Set(list.filter((m) => m.text === text).map((m) => m.channelId)).size >= limits.duplicateChannels;
     if (fast || same) {
       recentMessages.delete(key);
-      for (const m of list) if (m.message !== message) await m.message.delete().catch(() => {});
+      for (const m of list) {
+        if (m.messageId !== message.id) await guild.client.channels.cache.get(m.channelId)?.messages?.delete(m.messageId).catch(() => {});
+      }
       return punish(message, fast ? 'Sending messages that fast counts as spam' : 'Posting the same message in several channels counts as spam');
     }
   }
@@ -624,6 +668,7 @@ export function registerSecurity(client) {
   client.on(Events.GuildAuditLogEntryCreate, (entry, guild) => onAuditEntry(entry, guild).catch((err) => console.error('Security (audit log):', err)));
   // Ends raids whose time is up, including ones that were running when the bot stopped, and takes daily backups.
   const tick = async () => {
+    forgetQuietMembers();
     for (const guild of client.guilds.cache.values()) {
       try {
         const raid = stateOf(guild.id).raid;

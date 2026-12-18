@@ -11,7 +11,7 @@ import {
 import { COLORS, logEvent } from '../utils/logging.js';
 import { defaultColor } from '../utils/parse.js';
 import { refuse, Refused } from '../utils/refused.js';
-import { guildConfig } from '../utils/store.js';
+import { activityStats, gameStats, guildConfig, voiceStats, warnings } from '../utils/store.js';
 import { defaultLogChannel, setLogChannel } from './fullSetup.js';
 
 // A server that adds the bot has to accept the Terms of Service and Privacy Policy, in the control panel,
@@ -30,8 +30,45 @@ function saveTerms(guildId, terms) {
   guildConfig.set(guildId, { ...guildConfig.get(guildId, {}), terms });
 }
 
-/** A server the bot was in before accepting the terms was required: it gets a grace period instead of the welcome. */
-const joinedBefore = (guild) => (guild.members.me?.joinedTimestamp ?? Date.now()) < REQUIRED_SINCE;
+/**
+ * Servers whose records here go back before the terms were required: activity, voice or game time first counted,
+ * or a warning given, before then. Worked out once, on first use: anything recorded from now on is dated after
+ * the cutoff, so the answer can't change while the bot runs.
+ */
+let historyBefore = null;
+function serversWithHistory() {
+  if (historyBefore) return historyBefore;
+  const found = new Set();
+  const early = (at) => typeof at === 'number' && at < REQUIRED_SINCE;
+  for (const guildId of activityStats.keys()) {
+    if (Object.values(activityStats.get(guildId, {})).some((r) => early(r?.first))) found.add(guildId);
+  }
+  for (const guildId of warnings.keys()) {
+    if (Object.values(warnings.get(guildId, {})).some((list) => Array.isArray(list) && list.some((w) => early(w?.at)))) found.add(guildId);
+  }
+  for (const userId of gameStats.keys()) {
+    for (const [guildId, games] of Object.entries(gameStats.get(userId, {}).guilds ?? {})) {
+      if (Object.values(games ?? {}).some((g) => early(g?.first))) found.add(guildId);
+    }
+  }
+  for (const userId of voiceStats.keys()) {
+    for (const rec of Object.values(voiceStats.get(userId, {}).channels ?? {})) if (rec?.guildId && early(rec.first)) found.add(rec.guildId);
+  }
+  historyBefore = found;
+  return found;
+}
+
+/**
+ * A server the bot was in before accepting the terms was required: it gets a grace period instead of the welcome.
+ * Judged by the server's history, not only the bot's join date, so a server that removed the bot and added it
+ * back (or added the new application) keeps the grace period it was promised: it counts if the bot joined
+ * before the cutoff, its grace period has already started, or the bot's records for it go back before then.
+ */
+function joinedBefore(guild) {
+  if ((guild.members.me?.joinedTimestamp ?? Date.now()) < REQUIRED_SINCE) return true;
+  if (termsOf(guild.id)?.graceUntil) return true;
+  return serversWithHistory().has(guild.id);
+}
 /** Whether someone has accepted both documents for this server. */
 export const termsAccepted = (guildId) => Boolean(termsOf(guildId)?.acceptedAt);
 
@@ -254,7 +291,10 @@ export async function handleWelcome(interaction) {
 
 export function registerTerms(client) {
   client.on(Events.GuildCreate, (guild) => {
-    if (client.isReady() && !joinedBefore(guild) && termsLocked(guild)) welcome(guild).catch((err) => console.error(`Welcome (${guild.id}):`, err.message));
+    if (!client.isReady()) return;
+    // An older server adding the bot back gets its grace period (or carries on with it) rather than the welcome.
+    if (joinedBefore(guild)) checkGrace(guild).catch((err) => console.error(`Terms grace period (${guild.id}):`, err.message));
+    else if (termsLocked(guild)) welcome(guild).catch((err) => console.error(`Welcome (${guild.id}):`, err.message));
   });
   const graceTick = async () => {
     for (const guild of client.guilds.cache.values()) await checkGrace(guild).catch((err) => console.error(`Terms grace period (${guild.id}):`, err.message));

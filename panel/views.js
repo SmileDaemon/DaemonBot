@@ -679,12 +679,67 @@ function staffSectionCard(guild, me) {
     </form>`;
 }
 
+// ---------------------------------------------------------------------------
+//   Community channels (Settings, and a part of Full Setup)
+// ---------------------------------------------------------------------------
+
+// Which group each channel goes in. The bot gives the names (community.names); these are the fallback.
+const COMMUNITY_GROUPS = [
+  ['Information', 'read-only for members', [['welcome', '#welcome'], ['rules', '#rules'], ['announcements', '#announcements'], ['faq', '#faq']]],
+  ['Community', '', [['general', '#general'], ['introductions', '#introductions'], ['media', '#media'], ['offTopic', '#off-topic'], ['suggestions', '#suggestions'], ['botCommands', '#bot-commands']]],
+  ['Voice', '', [['generalVoice', 'General'], ['afk', 'AFK']]],
+  ['Staff only', 'in the staff section if there is one', [['updates', '#community-updates']]],
+];
+// What Discord checks before a server can turn Community on.
+const COMMUNITY_CHECKS = [
+  ['verification', 'Verified email required'], ['contentFilter', 'Media scanned for all members'], ['notifications', 'Notifications mentions only'],
+  ['everyone', 'No moderation permissions on @everyone'], ['rulesChannel', 'Rules channel'], ['updatesChannel', 'Community updates channel'],
+];
+const COMMUNITY_OWNER_STEP = "Turning Community on is the server owner's step: <b>Server Settings → Enable Community</b> (it means accepting Discord's Community Guidelines).";
+
+/** One group's channels: the name the channel has now (text channels), else the bot's name for it; deleted ones marked. */
+function communityGroup(guild, c, [title, about, keys]) {
+  const label = ([key, fallback]) => {
+    const name = c.names?.[key] ?? fallback;
+    if (!c.community) return esc(name);
+    const id = c.community.channelIds?.[key];
+    if (!id) return `<span class="muted">${esc(name)} (deleted)</span>`;
+    const text = guild.channels.find((ch) => ch.id === id);
+    return esc(text ? `#${text.name}` : name);
+  };
+  return `<li><b>${esc(title)}</b>${about ? ` <span class="muted">(${esc(about)})</span>` : ''}: ${listOf(keys.map(label))}</li>`;
+}
+
+/** The starter rules switch: only when there's no rules channel yet, since rules are only posted in a new one. */
+const rulesMessageField = (c) => (c.checklist?.rulesChannel ? '' : `<label class="switch"><input type="checkbox" name="rulesMessage" checked> Post starter rules in a new ${esc(c.names?.rules ?? '#rules')}</label>`);
+
+function communityCard(guild, me) {
+  const c = guild.settings.community;
+  if (!c) return '';
+  const ready = workerTakes(me, 'community.setup');
+  const checks = COMMUNITY_CHECKS.map(([key, label]) => `<li>${c.checklist?.[key] ? '✅' : '⬜'} ${esc(label)}</li>`).join('');
+  return `<form class="card" id="community">
+      <h2>Community channels</h2>
+      <p class="muted small">${c.community
+        ? 'Set up. Running it again remakes anything that was deleted, and makes the server\'s settings strict enough for Community again if they were loosened.'
+        : 'Makes these categories and channels. Channels already here, by name or set in the server\'s settings, are used instead, never made twice; using one needs Manage Channels and Manage Permissions in it.'}</p>
+      <ul class="small">${COMMUNITY_GROUPS.map((group) => communityGroup(guild, c, group)).join('')}</ul>
+      <p class="muted small">It only makes the server's settings stricter: verification Low, media scanned for all members, notifications mentions only, moderation permissions off @everyone (that needs Manage Roles), and AFK as the AFK channel. Not during a raid or lockdown. Full Reset keeps all of it.</p>
+      <h3>Discord's Community checklist</h3>
+      <ul class="small plain">${checks}</ul>
+      ${c.communityOn ? '<p class="small">✅ Community is on.</p>' : `<p class="small">${COMMUNITY_OWNER_STEP}</p>`}
+      ${rulesMessageField(c)}
+      ${ready ? '' : notYet('/setup community')}
+      <button class="primary" type="submit"${ready ? '' : ' disabled'}>${c.community ? 'Update' : 'Set up community channels'}</button>
+    </form>`;
+}
+
 // Form pieces shared by Settings and the Setup tab's Full Setup. Field names are unique within each form.
 
 /**
  * The ticket form. With a bot that has server roles, tickets have two roles: one handles open tickets, the
- * other sees closed ones (the archive). In Full Setup (`full`), "none" means the roles setup's Moderator and
- * High Staff when there are any.
+ * other sees closed ones (the archive). In Full Setup (`full`), the empty choices mean the roles setup's
+ * Moderator and High Staff when there are any, and the archive's 'none' means admins only.
  */
 function ticketFields(guild, t, full = false) {
   const types = t?.types?.length ? t.types : ['Report A Problem'];
@@ -917,6 +972,7 @@ export async function settings(main, ctx) {
       </form>
       ${serverRolesCard(guild, ctx.me)}
       ${staffSectionCard(guild, ctx.me)}
+      ${communityCard(guild, ctx.me)}
       <form class="card" id="tickets">
         <h2>Tickets</h2>
         <p class="muted small">${t
@@ -958,6 +1014,10 @@ export async function settings(main, ctx) {
     e.preventDefault();
     act(e.submitter, guildId, 'staff.setup', { staffRoleId: e.target.elements.staffRoleId.value || null }, () => settings(main, ctx));
   });
+  main.querySelector('#community')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    act(e.submitter, guildId, 'community.setup', { rulesMessage: Boolean(e.target.elements.rulesMessage?.checked) }, () => settings(main, ctx));
+  });
 
   main.querySelector('#tickets').addEventListener('submit', (e) => {
     e.preventDefault();
@@ -986,7 +1046,8 @@ export async function settings(main, ctx) {
 //   Setup: Full Setup (once per server, like /setup full) and the Danger Zone
 // ---------------------------------------------------------------------------
 
-function dangerZone(guild) {
+/** `locked`: raid protection is on and this person isn't the owner, and a Full Reset switches protection off. */
+function dangerZone(guild, locked) {
   const open = (guild.tickets?.counts?.pending ?? 0) + (guild.tickets?.counts?.active ?? 0);
   return `<div class="card danger-zone" id="danger">
     <h2>Danger Zone</h2>
@@ -997,12 +1058,14 @@ function dangerZone(guild) {
       <li>Deletes the "Create A Ticket" channel and clears the ticket settings${open ? `. <b>Skipped while tickets are open (${num(open)} now)</b>` : ''}. Ticket channels and the archive are kept.</li>
       ${guild.settings.serverRoles?.roles ? `<li>Keeps the server roles and everyone who has them${guild.settings.serverRoles.roles.autoAssign ? '. New members stop getting them automatically' : ''}.</li>` : ''}
       ${guild.settings.serverRoles?.staffSection ? '<li>Keeps the staff section and its history.</li>' : ''}
+      ${guild.settings.community?.community ? "<li>Keeps the community channels and their history. The server's settings stay as they are.</li>" : ''}
       <li>Turns the log channel off. The channel and its messages are kept.</li>
       <li>Puts the level settings, reward roles and word filter back to their defaults. Everyone keeps their XP.</li>
       <li>Turns every raid protection off and ends any lockdown. Backups are kept.</li>
       <li>Unlocks full setup.</li>
     </ul>
-    <label class="field"><span>Type <b>${esc(guild.name)}</b> to confirm</span><input type="text" id="resetconfirm" autocomplete="off" spellcheck="false"></label>
+    ${locked ? `<p class="small">🔒 Raid protection is on, so only the server's owner can run a Full Reset: it switches protection off. ${OWNER_ONLY_WHY}</p>` : ''}
+    <label class="field"><span>Type <b>${esc(guild.name)}</b> to confirm</span><input type="text" id="resetconfirm" autocomplete="off" spellcheck="false"${locked ? ' disabled' : ''}></label>
     <button class="danger" id="fullreset" disabled>Full Reset</button>
   </div>`;
 }
@@ -1012,7 +1075,7 @@ function wireDangerZone(main, guild, rerender) {
   const button = main.querySelector('#fullreset');
   input.addEventListener('input', () => {
     input.dataset.dirty = '1';
-    button.disabled = input.value !== guild.name;
+    button.disabled = input.disabled || input.value !== guild.name;
   });
   button.addEventListener('click', () => {
     if (!confirm(`Full Reset ${guild.name}? This deletes the channels listed and can't be undone.`)) return;
@@ -1041,10 +1104,20 @@ function fullSetupForm(guild) {
         <label class="field"><span>Seen by</span><select name="staffSectionRoleId">${staffSeenByOptions(guild, '')}</select></label>
       </div>`
     : '';
+  // After the staff section, so #community-updates goes in it.
+  const c = s.community;
+  const communityPart = c
+    ? `<div class="card"><h2>Community channels</h2>
+        <label class="switch"><input type="checkbox" name="communityOn" checked> Make the Information, Community and Voice channels</label>
+        ${rulesMessageField(c)}
+        <p class="muted small">With ${esc(listOf(COMMUNITY_GROUPS.flatMap(([, , keys]) => keys.map(([key, name]) => c.names?.[key] ?? name))))}; channels already here are used instead. It makes the server's settings strict enough for Discord's Community checks; turning Community on stays the server owner's step. Settings shows the checklist.</p>
+      </div>`
+    : '';
   return `<form id="fullsetup" class="stack">
     <p class="muted small">Choose every part of this server's setup and run it in one go. Unlike <code>/setup full</code>, which uses the defaults, this lets you pick ticket types, which stats to show and more. Full setup runs <b>once per server</b>; after that it's locked until a Full Reset in the Danger Zone, and each part can still be changed on its own.</p>
     <div class="grid">
       ${roleParts}
+      ${communityPart}
       <div class="card"><h2>Logs</h2>
         <label class="field"><span>Log channel</span><select name="logMode">
           ${option('auto', sr ? 'Keep the current one, else #staff-bot-logs from the staff section, else a new staff-only #bot-logs' : 'Make a staff-only #bot-logs (or keep the current one)', true)}${option('off', 'Off')}
@@ -1090,6 +1163,7 @@ function readFullSetup(form, guild) {
           staff: f.staffOn.checked ? { staffRoleId: f.staffSectionRoleId.value || null } : false,
         }
       : {}),
+    ...(guild.settings.community ? { community: f.communityOn.checked ? { rulesMessage: Boolean(f.rulesMessage?.checked) } : false } : {}),
     log: logMode.startsWith('ch:') ? { mode: 'channel', channelId: logMode.slice(3) } : { mode: logMode },
     wordFilter: f.wordFilter.checked,
     tickets: f.ticketsOn.checked ? readTicketFields(f) : false,
@@ -1112,7 +1186,7 @@ export async function setup(main, ctx) {
           <p>🔒 Full setup ran ${esc(dateTime(done.at))}${done.by ? ` by ${esc(done.by.username)}` : ''}, ${done.via === 'panel' ? 'from the control panel' : 'with <code>/setup full</code> in Discord'}. It's locked for this server, so it can't run again.</p>
           <p class="muted small">Each part can still be changed: Settings and Server Stats here, or the <code>/setup</code> commands in Discord. To start over, use Full Reset below.</p></div>`
       : fullSetupForm(guild)}
-    ${dangerZone(guild)}
+    ${dangerZone(guild, ownerOnly(guild, ctx.me) && protectionOn(guild))}
   </div>`;
   wireDangerZone(main, guild, rerender);
   main.querySelector('#fullsetup')?.addEventListener('submit', (e) => {
@@ -1136,22 +1210,43 @@ const LIMITS = [
   ['duplicateChannels', 'Flood: same message in this many channels'], ['mentionLimit', 'Mentions allowed in one message'],
   ['nukeCount', 'Anti-nuke: destructive actions'], ['nukeSeconds', '…within this many seconds'],
 ];
+// Which way each limit loosens protection, as the bot judges it: 1 when a higher value is looser, -1 when a lower one is.
+const LOOSER = { joinCount: 1, joinSeconds: -1, raidMinutes: -1, accountAgeDays: -1, floodCount: 1, floodSeconds: -1, duplicateChannels: 1, mentionLimit: 1, nukeCount: 1, nukeSeconds: -1 };
+const CLEANUP_STRENGTH = { ask: 0, kick: 1, ban: 2 };
+const OWNER_ONLY_WHY = 'Raid protection has to hold up against staff accounts that go rogue or are taken over.';
+/**
+ * Whether raid protection can only be tightened here: only the server's owner and the bot's owners may weaken it,
+ * and the bot refuses anyone else. A worker that doesn't say who owns the server (no ownsServer) holds nothing back.
+ */
+const ownerOnly = (guild, me) => guild.ownsServer === false && !me?.user?.isOwner;
+const protectionOn = (guild) => Object.values(guild.settings.security?.modules ?? {}).some(Boolean);
+
 const raidKind = (k) => (k === 'joins' ? 'Join raid' : 'Nuke attempt');
 const backupReason = { scheduled: 'Daily', raid: 'Raid', nuke: 'Nuke attempt', manual: 'By hand' };
 
-function moduleSwitch(m, on) {
-  return `<label class="switch top"><input type="checkbox" name="module" value="${esc(m.key)}"${on ? ' checked' : ''}>
+function moduleSwitch(m, on, locked) {
+  const held = locked && on;
+  return `<label class="switch top"${held ? ' title="Only the server&#39;s owner can switch this off."' : ''}><input type="checkbox" name="module" value="${esc(m.key)}"${on ? ' checked' : ''}${held ? ' disabled' : ''}>
     <span><b>${esc(m.label)}</b>${m.fullSetup ? ' <span class="tag">full setup</span>' : ''}<br><span class="muted small">${esc(m.about)}</span></span></label>`;
 }
 
-function securityForm(guild, s) {
+function securityForm(guild, s, locked) {
+  // For someone other than the owner: switches that are on stay on, cleanup can only get stricter, limits only
+  // tighter, and no role can be added to the trusted ones.
+  const cleanupOption = (value, label) => `<option value="${value}"${s.limits.cleanup === value ? ' selected' : ''}${locked && CLEANUP_STRENGTH[value] < (CLEANUP_STRENGTH[s.limits.cleanup] ?? 0) ? ' disabled' : ''}>${esc(label)}</option>`;
+  const bound = (key) => {
+    if (!locked || !LOOSER[key]) return ' min="1"';
+    const now = Number(s.limits[key]);
+    return LOOSER[key] > 0 ? ` min="1" max="${now}" data-now="${now}" data-looser="1"` : ` min="${Math.max(1, now)}" data-now="${now}" data-looser="-1"`;
+  };
   const always = s.modulesInfo.filter((m) => !m.reaction);
   const reactions = s.modulesInfo.filter((m) => m.reaction);
   return `<form class="card" id="security">
     <h2>Protections</h2>
     <p class="muted small">Switch on each protection you want. <b>Watching</b> ones act all the time; <b>raid reactions</b> act only once the join alarm or anti-nuke has started raid mode.</p>
+    ${locked ? `<p class="small">🔒 Only the server's owner can switch protections off, loosen the limits or the cleanup, or trust more roles or members. ${OWNER_ONLY_WHY} You can switch protections on and tighten them.</p>` : ''}
     <div class="grid">
-      <div><h3>Watching</h3>${always.map((m) => moduleSwitch(m, s.modules[m.key])).join('')}</div>
+      <div><h3>Watching</h3>${always.map((m) => moduleSwitch(m, s.modules[m.key], locked)).join('')}</div>
       <div><h3>Join gate setup</h3>
         <label class="field"><span>How to set it up</span><select name="gateMode">${option('auto', 'Set it up for me', (s.gateOptions ?? {}).mode !== 'manual')}${option('manual', "I'll choose the role and channel", (s.gateOptions ?? {}).mode === 'manual')}</select>
           <span class="muted small"><b>For me:</b> makes a Verified role and #verify, gives everyone already here the role, and hides the server from @everyone. <b>My own:</b> posts the Verify button in your channel and hands out your role; who can see what is up to you.</span></label>
@@ -1160,17 +1255,17 @@ function securityForm(guild, s) {
           <label class="field"><span>Channel for the Verify button</span><select name="gateChannel">${channelOptions(guild, (s.gateOptions ?? {}).channelId, 'Pick a channel')}</select></label>
         </div>
       </div>
-      <div><h3>Raid reactions</h3>${reactions.map((m) => moduleSwitch(m, s.modules[m.key])).join('')}
-        <label class="field"><span>Raid cleanup</span><select name="cleanup">${option('ask', 'Ask staff in the log channel', s.limits.cleanup === 'ask')}${option('kick', 'Kick them straight away', s.limits.cleanup === 'kick')}${option('ban', 'Ban them straight away', s.limits.cleanup === 'ban')}</select></label>
+      <div><h3>Raid reactions</h3>${reactions.map((m) => moduleSwitch(m, s.modules[m.key], locked)).join('')}
+        <label class="field"><span>Raid cleanup</span><select name="cleanup">${cleanupOption('ask', 'Ask staff in the log channel')}${cleanupOption('kick', 'Kick them straight away')}${cleanupOption('ban', 'Ban them straight away')}</select></label>
       </div>
     </div>
     <h3>Limits</h3>
-    <div class="grid kpis">${LIMITS.map(([key, label]) => `<label class="field"><span>${esc(label)}</span><input type="number" name="${key}" value="${esc(s.limits[key])}" min="1"></label>`).join('')}</div>
+    <div class="grid kpis">${LIMITS.map(([key, label]) => `<label class="field"><span>${esc(label)}</span><input type="number" name="${key}" value="${esc(s.limits[key])}"${bound(key)}></label>`).join('')}</div>
     <h3>Trusted</h3>
     <p class="muted small">Protections never act on these roles and members, or on the server owner. Staff with Manage Messages are also left alone by the message checks. The bots already here were added the first time protection was set up; add any new ones, or anti-nuke may catch them.</p>
     <div class="grid">
-      ${guild.roles.length ? `<label class="field"><span>Trusted roles</span><select name="trustedRoles" multiple size="${Math.min(6, guild.roles.length)}">${guild.roles.map((r) => option(r.id, `@${r.name}`, s.trusted.roles.includes(r.id))).join('')}</select>
-        <span class="muted small">Ctrl-click (⌘ on a Mac) to pick several.</span></label>` : ''}
+      ${guild.roles.length ? `<label class="field"><span>Trusted roles</span><select name="trustedRoles" multiple size="${Math.min(6, guild.roles.length)}">${guild.roles.map((r) => (locked && !s.trusted.roles.includes(r.id) ? `<option value="${esc(r.id)}" disabled>@${esc(r.name)}</option>` : option(r.id, `@${r.name}`, s.trusted.roles.includes(r.id)))).join('')}</select>
+        <span class="muted small">${locked ? 'Ctrl-click (⌘ on a Mac) to take a role off the list.' : 'Ctrl-click (⌘ on a Mac) to pick several.'}</span></label>` : ''}
       <label class="field"><span>Trusted members and bots (user IDs, one per line)</span><textarea name="trustedUsers" rows="4">${esc(s.trusted.users.join('\n'))}</textarea></label>
     </div>
     <button class="primary" type="submit">Save</button>
@@ -1195,7 +1290,7 @@ function backupsCard(guild) {
     ${b.list.length ? `<div class="table-wrap"><table><thead><tr><th>Taken</th><th>Why</th><th class="num">Roles</th><th class="num">Channels</th></tr></thead><tbody>
       ${b.list.map((x) => `<tr><td title="${esc(dateTime(x.at))}">${esc(ago(x.at))}</td><td>${esc(backupReason[x.reason] ?? x.reason)}</td><td class="num">${num(x.roles)}</td><td class="num">${num(x.channels)}</td></tr>`).join('')}
       </tbody></table></div>` : '<p class="muted">No backups yet. Switch on Backups, or take one now.</p>'}
-    <p class="muted small">Backups keep channels, roles and permissions (the newest 10), not messages. A restore makes again whatever from the latest backup is gone, and leaves everything else alone.</p>
+    <p class="muted small">Backups keep channels, roles and permissions (the newest 10), not messages. A restore makes again whatever from the latest backup is gone, and leaves everything else alone. Restores by anyone but the server's owner bring roles back only with the permissions that person has, below their own role.</p>
     <div class="row" style="margin-bottom:14px"><button id="backupnow">Back up now</button></div>
     ${gone ? `<label class="field"><span>Type <b>${esc(guild.name)}</b> to restore the ${num(gone)} deleted role(s) and channel(s)</span><input type="text" id="restoreconfirm" autocomplete="off" spellcheck="false"></label>
       <button class="danger" id="restore" disabled>Restore</button>` : ''}
@@ -1216,6 +1311,7 @@ export async function security(main, ctx) {
   const guild = await api(`/api/guilds/${guildId}`);
   const s = guild.settings.security;
   const rerender = () => security(main, ctx);
+  const locked = ownerOnly(guild, ctx.me);
   if (!guild.features.security || !s) {
     main.innerHTML = `${notices(guild)}<div class="card"><h2>Raid protection</h2><p class="muted">Turned off in the bot's .env.</p></div>`;
     return;
@@ -1230,7 +1326,7 @@ export async function security(main, ctx) {
         <div class="row">${s.lockdown ? '<button class="primary" id="lockdown" data-on="0">End lockdown</button>' : '<button class="danger" id="lockdown" data-on="1">Lock down now</button>'}
           <span class="muted small">Lockdown stops @everyone posting, raises verification to High and pauses invites, then puts them back.</span></div>
       </div>
-      ${securityForm(guild, s)}
+      ${securityForm(guild, s, locked)}
       ${backupsCard(guild)}
       ${incidentsCard(s)}
     </div>`;
@@ -1250,11 +1346,20 @@ export async function security(main, ctx) {
       roles: [...(f.trustedRoles?.selectedOptions ?? [])].map((o) => o.value),
       users: f.trustedUsers.value.split(/[\s,]+/).filter(Boolean),
     };
+    const newUsers = trusted.users.filter((id) => /^\d{17,20}$/.test(id) && !s.trusted.users.includes(id));
+    if (locked && newUsers.length) return toast(`Only the server's owner can trust more members. ${OWNER_ONLY_WHY}`, true);
     const gateOptions = f.gateMode.value === 'manual' ? { mode: 'manual', roleId: f.gateRole.value, channelId: f.gateChannel.value } : { mode: 'auto' };
     if (gateOptions.mode === 'manual' && (!gateOptions.roleId || !gateOptions.channelId)) return toast('Pick the role and channel for the join gate.', true);
     if (modules.joinGate && gateOptions.mode === 'auto' && (!s.modules.joinGate || (s.gateOptions ?? {}).mode !== 'auto') && !confirm('Turning on the join gate makes a Verified role and a #verify channel, gives everyone already here the role, and hides the server from @everyone until they verify. Go ahead?')) return;
     act(e.submitter, guildId, 'security.update', { modules, limits, trusted, gateOptions }, rerender);
   });
+  // Says why a looser limit is refused, instead of the browser's plain "must be less than".
+  for (const input of main.querySelectorAll('#security input[data-now]')) {
+    input.addEventListener('input', () => {
+      const looser = (Number(input.value) - Number(input.dataset.now)) * Number(input.dataset.looser) > 0;
+      input.setCustomValidity(looser ? `Only the server's owner can set this ${input.dataset.looser === '1' ? 'above' : 'below'} ${input.dataset.now}.` : '');
+    });
+  }
   main.querySelector('[name=gateMode]').addEventListener('change', (e) => {
     main.querySelector('#gatemanual').hidden = e.target.value !== 'manual';
   });

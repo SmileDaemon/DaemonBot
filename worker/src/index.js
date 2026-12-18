@@ -39,6 +39,7 @@ const COMMANDS = {
   'levelimport.undo': 'guild',
   'roles.setup': 'guild',
   'staff.setup': 'guild',
+  'community.setup': 'guild',
   'setup.full': 'guild',
   'setup.reset': 'guild',
   'security.update': 'guild',
@@ -210,6 +211,8 @@ async function route(request, env, url) {
   // The bot's "Read and accept" button: the panel's terms page for that server.
   const termsLink = path.match(/^\/terms\/(\d{17,20})$/);
   if (termsLink && method === 'GET') return Response.redirect(`${env.SITE_ORIGIN}${env.SITE_PATH ?? '/'}#/g/${termsLink[1]}/terms`, 302);
+  // The link in the starter rules /setup community posts: the published Privacy Policy.
+  if (path === '/privacy' && method === 'GET') return Response.redirect(`${env.SITE_ORIGIN}${env.SITE_PATH ?? '/'}privacy.html`, 302);
   if (path === '/auth/callback' && method === 'GET') return callback(env, url);
   if (path === '/auth/dev' && method === 'GET') return devLogin(env, url);
   if (path === '/auth/logout' && method === 'POST') return logout(request, env);
@@ -441,11 +444,16 @@ async function getGuild(env, session, guildId) {
   const row = await env.DB.prepare('SELECT * FROM guilds WHERE id = ?').bind(guildId).first();
   if (!row) throw new HttpError(404, "The bot hasn't reported this server yet.");
   const snapshot = JSON.parse(row.snapshot);
+  const { ownerId } = snapshot;
   delete snapshot.managers; // for checking access only; the panel doesn't show it
+  delete snapshot.ownerId; // the same; the panel gets ownsServer instead
   const statsAccess = (await statsAccessFor(env))(guildId);
   if (!statsAccess) hideStats(snapshot);
   return json({
     ...snapshot,
+    // Whether the viewer may weaken raid protection: the server's owner or one of the bot's owners. Null when the
+    // bot's report predates ownerId, so the panel doesn't lock anything it can't be sure about (the bot still refuses).
+    ownsServer: session.isOwner ? true : ownerId ? ownerId === session.userId : null,
     statsAccess,
     music: row.music ? JSON.parse(row.music) : null,
     updatedAt: row.updated_at,

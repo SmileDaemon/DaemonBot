@@ -340,15 +340,15 @@ export function registerServerRoles(client) {
 /** The team's roles from the roles setup that still exist, for the staff section: High Staff, Moderator, Staff. */
 export const teamRolesOf = (guild) => TEAM.map((key) => setUpRolesOf(guild)[key]).filter(Boolean);
 
-/** Who sees the section: the team's roles and the bot, nobody else (admins see everything anyway). */
-const sectionOverwrites = (guild, team) => [
+/** Who sees the section: the team's roles and the bot, nobody else (admins see everything anyway). The community setup's #community-updates uses it too. */
+export const sectionOverwrites = (guild, team) => [
   { id: guild.id, type: OverwriteType.Role, allow: [], deny: ['ViewChannel'] },
   ...team.map((role) => ({ id: role.id, type: OverwriteType.Role, allow: TEAM_IN_SECTION, deny: [] })),
   { id: guild.members.me.id, type: OverwriteType.Member, allow: BOT_IN_SECTION, deny: [] },
 ];
 
 /** Sets the section's overwrites on a channel that's already there and drops those of roles no longer on the team; others are left alone. */
-async function makeStaffOnly(channel, overwrites, dropped, reason) {
+export async function makeStaffOnly(channel, overwrites, dropped, reason) {
   for (const id of dropped) await channel.permissionOverwrites.delete(id, reason).catch(() => {});
   for (const o of overwrites) {
     const changes = Object.fromEntries([...o.allow.map((p) => [p, true]), ...o.deny.map((p) => [p, false])]);

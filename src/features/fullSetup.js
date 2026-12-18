@@ -2,6 +2,7 @@ import { ChannelType, OverwriteType, PermissionFlagsBits } from 'discord.js';
 import { COLORS, logEvent } from '../utils/logging.js';
 import { refuse, Refused } from '../utils/refused.js';
 import { guildConfig } from '../utils/store.js';
+import { buildCommunity, communityOf } from './communityChannels.js';
 import { saveLevelSettings, XP_DEFAULTS } from './levels.js';
 import { enableDefaultSecurity, resetSecurity, ROLE_HINT } from './security.js';
 import { assignEveryone, buildRoles, buildStaffSection, ROLES, setUpRolesOf, staffSection, stopHandingOut, teamRolesOf } from './serverRoles.js';
@@ -148,6 +149,41 @@ export function staffSummary({ category, channels, team, made, logsHere }) {
     (logsHere ? `; logs go to ${channels.logs}` : '');
 }
 
+/**
+ * The Information, Community and Voice channels and #community-updates, with the server settings Discord checks
+ * before Community can be turned on. `by` is who asked (a GuildMember, or 'owner'); with `rulesMessage`, a new
+ * #rules gets starter rules.
+ */
+export async function setUpCommunity(guild, user, { by, rulesMessage = true }) {
+  const result = await buildCommunity(guild, { by, rulesMessage });
+  await logEvent(guild, {
+    title: result.made.length ? 'Community channels set up' : 'Community channels checked',
+    color: COLORS.info,
+    user,
+    fields: [
+      { name: 'Made now', value: (result.made.map((c) => `${c}`).join(' ') || 'None').slice(0, 1024) },
+      { name: 'Settings changed', value: (result.changed.join('\n') || 'None').slice(0, 1024) },
+      ...(result.notes.length ? [{ name: 'Notes', value: result.notes.join('\n').slice(0, 1024) }] : []),
+    ],
+  });
+  return result;
+}
+
+/** One line on what setUpCommunity did. */
+export function communitySummary({ channels, made, kept, changed, notes, communityOn, rulesPosted }) {
+  const summary = [
+    made.length ? `made ${made.map((c) => `${c}`).join(', ')}` : null,
+    kept.length ? `used ${kept.map((c) => `${c}`).join(', ')}, already here` : null,
+    rulesPosted ? `starter rules posted in ${channels.rules}, for the team to change` : null,
+    changed.length ? changed.join('; ') : "the server's settings already meet what Discord asks for Community",
+  ].filter(Boolean).join('; ');
+  const next = communityOn
+    ? 'Community is on'
+    : `Community isn't on yet: the server's owner turns it on in Server Settings → Enable Community, picking ${channels.rules} for rules and ${channels.updates} for Discord's updates`;
+  // Like the other parts' summaries, this ends without a full stop: whoever shows it adds one.
+  return [summary, ...notes.map((n) => n.replace(/\.$/, '')), next].join('. ');
+}
+
 /** Sets the log channel, or turns logging off. Logged before turning off and after turning on, so either way it's recorded. */
 export async function setLogChannel(guild, user, channel) {
   if (channel && !channel.permissionsFor(guild.members.me).has(BOT_NEEDS_IN_LOG_CHANNEL)) {
@@ -202,6 +238,7 @@ function checkFullSetupUnlocked(guild) {
 export const defaultPlan = (guild) => ({
   roles: { autoAssign: true },
   staff: { staffRoleId: null },
+  community: { rulesMessage: true },
   log: { mode: 'auto' },
   tickets: ticketDefaults(guild),
   tempVoice: true,
@@ -214,6 +251,7 @@ export const defaultPlan = (guild) => ({
  * reported and the rest still run. `by` is who asked: a GuildMember, or 'owner'. Returns [{ name, ok, text }].
  *   roles:     { autoAssign } to make (or find) High Staff, Moderator, Staff, Bot and Member, or false to skip
  *   staff:     { staffRoleId (null: High Staff, Moderator and Staff) } to make the staff section, or false to skip
+ *   community: { rulesMessage } to make the community channels and meet Discord's Community settings, or false to skip
  *   log:       { mode: 'auto' (keep the current one, else #staff-bot-logs, else make #bot-logs) | 'channel' (channelId) | 'off' }
  *   tickets:   { staffRoleId (null: Moderator, if there is one), archiveRoleId (null: High Staff, if there is one; 'none': admins only),
  *                queueChannelId, pingStaff, types } or false to skip
@@ -229,6 +267,8 @@ export async function runFullSetup(guild, user, plan, via, by) {
   // Roles and the staff section first: the log channel and tickets can use them.
   if (plan.roles) parts.push(['Roles', async () => rolesSummary(await setUpRoles(guild, user, { autoAssign: Boolean(plan.roles.autoAssign), by }))]);
   if (plan.staff) parts.push(['Staff section', async () => staffSummary(await setUpStaff(guild, user, { staffRoleId: plan.staff.staffRoleId ?? null, by, logs: false }))]);
+  // After the staff section, so #community-updates goes in it.
+  if (plan.community) parts.push(['Community channels', async () => communitySummary(await setUpCommunity(guild, user, { by, rulesMessage: plan.community.rulesMessage !== false }))]);
   if (plan.log) {
     parts.push(['Log channel', async () => {
       if (plan.log.mode === 'off') {
@@ -309,7 +349,7 @@ export async function runFullSetup(guild, user, plan, via, by) {
 /**
  * Undoes a full setup so it can run again. Removes what the bot builds (stat channels, temporary voice, the
  * ticket dropdown channel) and puts settings back to their defaults. Never touches ticket channels, the
- * archive, the log channel itself, the roles or the staff section, or anyone's XP. Returns [{ name, text }].
+ * archive, the log channel itself, the roles, the staff section, the community channels, or anyone's XP. Returns [{ name, text }].
  */
 export async function fullReset(guild, user) {
   const results = [];
@@ -339,6 +379,7 @@ export async function fullReset(guild, user) {
   }
   if (stopHandingOut(guild.id)) note('Roles', 'kept, with everyone who has them; new members no longer get one automatically');
   if (staffSection(guild.id)) note('Staff section', 'kept, with its history');
+  if (communityOf(guild.id)) note('Community channels', "kept, with their history; the server's settings stay as they are");
   await resetSecurity(guild);
   note('Raid protection', 'every protection off and any lockdown lifted; backups are kept');
   saveLevelSettings(guild.id, { enabled: true, announce: 'here', message: null, xp: { ...XP_DEFAULTS }, rewards: {} });

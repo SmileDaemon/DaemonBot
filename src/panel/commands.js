@@ -2,12 +2,12 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { PermissionFlagsBits } from 'discord.js';
 import { latestBackup, restoreBackup, takeBackup } from '../features/backups.js';
-import { fullReset, rolesSummary, runFullSetup, setUpRoles, setUpStaff, setUpTickets, staffSummary } from '../features/fullSetup.js';
+import { communitySummary, fullReset, rolesSummary, runFullSetup, setUpCommunity, setUpRoles, setUpStaff, setUpTickets, staffSummary } from '../features/fullSetup.js';
 import { endGuildSessions } from '../features/gameTracker.js';
 import { applyImport, cancelImport, previewImport, undoImport } from '../features/levelImport.js';
 import { levelSettings, MERGE_MODES, saveLevelSettings } from '../features/levels.js';
 import { optIn, optOut } from '../features/optOut.js';
-import { botRoleIsTop, endLockdown, MODULES, ROLE_HINT, saveSecuritySettings, startLockdown } from '../features/security.js';
+import { botRoleIsTop, endLockdown, MODULES, protectionOn, ROLE_HINT, saveSecuritySettings, startLockdown, weakensSecurity } from '../features/security.js';
 import { MAX_NAME, MAX_STATS, saveStatChannels, STAT_TYPES, statTypeOffered } from '../features/statChannels.js';
 import { BOT_NEEDS as TEMP_VOICE_NEEDS, removeTempVoice, setupTempVoice } from '../features/tempVoice.js';
 import { acceptTerms, declineTerms, LOCKED_MESSAGE, termsAccepted, termsLocked } from '../features/terms.js';
@@ -54,6 +54,10 @@ async function panelAuthor(guild, user) {
   if (!author) refuse("I couldn't look up your Discord account. Try again in a moment.");
   return author;
 }
+
+/** The server's owner, or one of the bot's owners (OWNER_IDS in the worker): the only ones who may weaken raid protection. */
+const ownsServer = (guild, user) => Boolean(user?.owner) || user?.id === guild.ownerId;
+const OWNER_ONLY_WHY = 'Raid protection has to hold up against staff accounts that go rogue or are taken over.';
 
 /** Who made a panel change, for checks on what they could do themselves: 'owner' for the bot's owners, else their membership (null if they've left). */
 const actingMember = (guild, user) => (user.owner ? 'owner' : guild.members.fetch(user.id).catch(() => null));
@@ -304,6 +308,11 @@ const HANDLERS = {
     const result = await setUpStaff(guild, await panelAuthor(guild, user), { staffRoleId: optionalRole(guild, staffRoleId), by: await actingMember(guild, user), logs: true });
     return `Staff section saved: ${readable(guild, staffSummary(result))}.`;
   },
+  // The Information, Community and Voice channels and #community-updates, and Discord's Community settings.
+  async 'community.setup'(guild, { rulesMessage }, user) {
+    const result = await setUpCommunity(guild, await panelAuthor(guild, user), { by: await actingMember(guild, user), rulesMessage: rulesMessage !== false });
+    return `Community channels saved: ${readable(guild, communitySummary(result))}.`;
+  },
 
   // Every part at once, as chosen in the panel. Runs once per server; after that it's locked until setup.reset.
   async 'setup.full'(guild, payload, user) {
@@ -313,6 +322,7 @@ const HANDLERS = {
     const plan = {
       roles: payload.roles ? { autoAssign: Boolean(payload.roles.autoAssign) } : false,
       staff: payload.staff ? { staffRoleId: optionalRole(guild, payload.staff.staffRoleId) } : false,
+      community: payload.community ? { rulesMessage: payload.community.rulesMessage !== false } : false,
       log,
       wordFilter: Boolean(payload.wordFilter),
       tickets: payload.tickets ? ticketPlan(guild, payload.tickets) : false,
@@ -330,7 +340,9 @@ const HANDLERS = {
   // Security tab: which protections are on, their limits, and who they leave alone.
   async 'security.update'(guild, payload, user) {
     if (process.env.ENABLE_SECURITY !== 'true') refuse("Raid protection is turned off in the bot's .env.");
-    const before = { ...(guildConfig.get(guild.id, {}).security?.modules ?? {}) };
+    const weaker = ownsServer(guild, user) ? [] : weakensSecurity(guild, payload);
+    if (weaker.length) refuse(`Only the server's owner can ${weaker.join(' or ')}. ${OWNER_ONLY_WHY}`);
+    const before ={ ...(guildConfig.get(guild.id, {}).security?.modules ?? {}) };
     const after = await saveSecuritySettings(guild, payload, await actingMember(guild, user));
     const turned = Object.keys(MODULES).filter((k) => Boolean(before[k]) !== after.modules[k]);
     await logPanelChange(guild, user, 'Raid protection changed', [
@@ -355,9 +367,10 @@ const HANDLERS = {
   async 'security.restore'(guild, { confirm }, user) {
     if (confirm !== guild.name) refuse("Type the server's name exactly to confirm a restore.");
     if (!latestBackup(guild.id)) refuse('There are no backups yet.');
-    const r = await restoreBackup(guild);
+    const r = await restoreBackup(guild, await actingMember(guild, user));
     await logPanelChange(guild, user, 'Restored from backup', [{ name: 'Made again', value: `${r.roles} roles, ${r.channels} channels`, inline: true }]);
-    return `Made again: ${r.roles} role(s) and ${r.channels} channel(s).${r.failed ? ` ${r.failed} couldn't be made; check my role is at the top.` : ''}`;
+    return `Made again: ${r.roles} role(s) and ${r.channels} channel(s).${r.failed ? ` ${r.failed} couldn't be made; check my role is at the top.` : ''}` +
+      (r.limited ? ` ${r.limited} role(s) came back without the permissions you don't have yourself; the server's owner can add those back.` : '');
   },
 
   // The terms page: both documents read to the end and agreed to. Unlocks the server.
@@ -375,6 +388,8 @@ const HANDLERS = {
   // Danger Zone: undoes a full setup and unlocks it. The panel asks for the server's name; checked again here.
   async 'setup.reset'(guild, { confirm }, user) {
     if (confirm !== guild.name) refuse("Type the server's name exactly to confirm a Full Reset.");
+    // A Full Reset switches raid protection off, and the log channel with it.
+    if (!ownsServer(guild, user) && protectionOn(guild.id)) refuse(`Raid protection is on, so only the server's owner can run a Full Reset: it switches protection off. ${OWNER_ONLY_WHY}`);
     const results = await fullReset(guild, await panelAuthor(guild, user));
     return `Full Reset done. ${results.map((r) => `${r.name}: ${r.text}`).join(' · ')}`;
   },

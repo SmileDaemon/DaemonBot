@@ -21,6 +21,8 @@ const UPDATES = [
   { id: 'server-roles', date: '2026-12-18', text: '`/setup roles` makes **High Staff**, **Moderator**, **Staff**, **Bot** and **Member** roles, using any you already have, and can give Member to new members and Bot to new bots.' },
   { id: 'staff-section', date: '2026-12-18', text: '`/setup staff` makes a **Staff** category only your team can see, with #staff-general, #staff-bot-logs, #staff-bot-commands and two voice channels. Full setup now does roles and the staff section too.' },
   { id: 'ticket-archive-role', date: '2026-12-18', text: "Tickets can have an **archive role**: only it and admins see closed tickets and export other members' transcripts. With roles set up, Moderator handles tickets and High Staff sees the archive." },
+  { id: 'community-channels', date: '2026-12-18', text: "`/setup community` makes the channels a community server usually has (welcome, rules, announcements, general, voice and more), using any you already have, and gets your server's settings ready for Discord's Community features." },
+  { id: 'owner-only-protection', date: '2026-12-18', text: "Only the server's owner can now switch raid protection off, loosen its limits, trust more people, or run a Full Reset while it's on, so a staff account that's taken over can't switch it off first." },
 ];
 
 const ZONE = 'America/New_York';

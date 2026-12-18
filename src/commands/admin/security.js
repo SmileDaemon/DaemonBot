@@ -34,11 +34,11 @@ async function restore(interaction) {
   const { missing } = backupStats(interaction.guild);
   if (!missing.roles.length && !missing.channels.length) return interaction.reply(ephemeral('Nothing from the latest backup is missing.', 'success'));
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-  const result = await restoreBackup(interaction.guild);
+  const result = await restoreBackup(interaction.guild, interaction.member);
   await interaction.editReply(
     notice(
-      `Made again: **${result.roles}** role(s) and **${result.channels}** channel(s), with their permissions.${result.failed ? ` ${result.failed} couldn't be made; ${ROLE_HINT}` : ''} Messages can't be restored.`,
-      { tone: result.failed ? 'warn' : 'success', title: 'Restored from backup' },
+      `Made again: **${result.roles}** role(s) and **${result.channels}** channel(s), with their permissions.${result.failed ? ` ${result.failed} couldn't be made; ${ROLE_HINT}` : ''}${result.limited ? ` ${result.limited} role(s) came back without the permissions you don't have yourself; the server's owner can add those back.` : ''} Messages can't be restored.`,
+      { tone: result.failed || result.limited ? 'warn' : 'success', title: 'Restored from backup' },
     ),
   );
   await logEvent(interaction.guild, { title: '🛡️ Restored from backup', color: COLORS.info, user: interaction.user, fields: [{ name: 'Made again', value: `${result.roles} roles, ${result.channels} channels`, inline: true }] });

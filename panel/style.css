@@ -135,6 +135,7 @@ textarea[rows] { min-height: 0; }
 .danger-zone { border-color: var(--bad); box-shadow: 0 0 10px rgb(255 79 79 / 15%); }
 .danger-zone h2, .danger-zone h2::before { color: var(--bad); text-shadow: none; }
 .danger-zone ul { margin: 0 0 14px; padding-left: 1.3rem; }
+ul.plain { list-style: none; padding-left: 0; }
 button:disabled, button:disabled:hover { opacity: .45; cursor: progress; background: transparent; color: var(--text); }
 button.small { padding: 1px 7px; font-size: .8rem; }
 select, input[type=text], input[type=search], input[type=number], textarea {

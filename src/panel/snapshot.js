@@ -5,6 +5,7 @@ import { connectionsIn } from '../features/connectionTracker.js';
 import { gamesOf, liveMs } from '../features/gameTracker.js';
 import { fullSetupDone } from '../features/fullSetup.js';
 import { serverRolesStatus } from '../features/serverRoles.js';
+import { communityStatus } from '../features/communityChannels.js';
 import { claimSources } from '../features/levelClaims.js';
 import { importStatus } from '../features/levelImport.js';
 import { DEFAULT_LEVEL_MESSAGE, levelSettings, XP_DEFAULTS } from '../features/levels.js';
@@ -216,6 +217,8 @@ export function guildSnapshot(guild) {
     icon: guild.iconURL({ size: 128 }),
     memberCount: guild.memberCount,
     managers: managersOf(guild),
+    // For the worker to tell the panel whether the viewer owns the server (only owners may weaken raid protection); not shown.
+    ownerId: guild.ownerId,
     features: {
       serverLogs: env('ENABLE_SERVER_LOGS'),
       wordFilter: env('ENABLE_WORD_FILTER'),
@@ -251,6 +254,7 @@ export function guildSnapshot(guild) {
       levelImport: importStatus(guild),
       fullSetup: fullSetupDone(guild.id),
       serverRoles: serverRolesStatus(guild),
+      community: communityStatus(guild),
       tickets: config.tickets ?? null,
       statChannels: statSettings(guild),
       tempVoice: tempVoiceStatus(guild),

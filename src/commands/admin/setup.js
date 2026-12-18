@@ -18,10 +18,12 @@ import { handleTempVoice, removeTempVoice, tempVoiceSettings } from '../../featu
 import { archiveText, parseTicketTypes, ticketSettings, ticketTypes } from '../../features/tickets.js';
 import {
   checkTickets,
+  communitySummary,
   defaultPlan,
   rolesSummary,
   runFullSetup,
   setLogChannel,
+  setUpCommunity,
   setUpRoles,
   setUpStaff,
   setUpStats,
@@ -190,6 +192,19 @@ async function staff(interaction) {
   await interaction.editReply(notice(`${staffSummary(result)}.`, { tone: 'success', title: 'The staff section is set up' }));
 }
 
+async function community(interaction) {
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  const rulesMessage = interaction.options.getBoolean('rules_message') ?? true;
+  const result = await setUpCommunity(interaction.guild, interaction.user, { by: interaction.member, rulesMessage });
+  const text = communitySummary(result);
+  await interaction.editReply(
+    notice(`${text[0].toUpperCase()}${text.slice(1)}.\n\nRun this again any time: channels already here are used, never made twice.`, {
+      tone: result.notes.length ? 'warn' : 'success',
+      title: 'The community channels are set up',
+    }),
+  );
+}
+
 /** Everything at its defaults, one after another. Runs once per server, until a Full Reset in the control panel. */
 async function full(interaction) {
   const { guild, user } = interaction;
@@ -202,7 +217,7 @@ async function full(interaction) {
   await interaction.editReply(notice(lines.join('\n'), { tone: allGood ? 'success' : 'warn', title: allGood ? 'Everything is set up' : 'Set up, with some gaps' }));
 }
 
-const RUN = { full, roles, staff, tickets: ticketsForm, serverstats: statsForm, logs, tempvoice: tempVoice, 'remove-tempvoice': removeTempVoiceCommand };
+const RUN = { full, roles, staff, community, tickets: ticketsForm, serverstats: statsForm, logs, tempvoice: tempVoice, 'remove-tempvoice': removeTempVoiceCommand };
 
 /** Replies with a refusal, whether or not the interaction was already deferred. */
 async function report(interaction, err, what) {
@@ -228,6 +243,12 @@ export default {
         .setName('staff')
         .setDescription('Make a Staff category only staff can see, with 3 text and 2 voice channels')
         .addRoleOption((o) => o.setName('staff_role').setDescription('Role that can see it (default: High Staff, Moderator and Staff from /setup roles)')),
+    )
+    .addSubcommand((s) =>
+      s
+        .setName('community')
+        .setDescription("Make welcome, rules, general, voice and other channels, and meet Discord's Community settings")
+        .addBooleanOption((o) => o.setName('rules_message').setDescription('Post starter rules in a new #rules (default: yes)')),
     )
     .addSubcommand((s) =>
       s
